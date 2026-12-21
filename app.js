@@ -1,40 +1,158 @@
-// Glow-up PWA: decrypts data.bin (AES-GCM, PBKDF2 key) and renders it. No personal data in this file.
+// Offline encrypted PWA client. Contains no personal data or domain terms.
 const ITERATIONS = 600000;
 const WD = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const view = document.getElementById("view");
 const tabs = document.getElementById("tabs");
+const toastEl = document.getElementById("toast");
+
 let data = null;
-let dayOffset = 0;
+let selectedIso = null;
+let periodMode = null; // "am" | "pm"
+let minimalMode = false;
+let planTab = "routine";
+let healthTab = "protocol";
+let toastTimer = null;
 
 const store = {
-  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  get(k, d) {
+    try {
+      const v = localStorage.getItem(k);
+      return v == null ? d : JSON.parse(v);
+    } catch {
+      return d;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {}
+  },
+  del(k) {
+    try {
+      localStorage.removeItem(k);
+    } catch {}
+  },
 };
+
+const iso = (d) => d.toLocaleDateString("sv-SE");
+const todayIso = () => iso(new Date());
+function fromIso(s) {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+function shift(d, n) {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+}
 
 function el(tag, attrs = {}, ...children) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
     if (k === "class") n.className = v;
+    else if (k === "disabled" && v === true) n.disabled = true;
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else n.setAttribute(k, v);
+    else n.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of children.flat()) if (c != null) n.append(c);
+  for (const c of children.flat()) {
+    if (c != null && c !== false) n.append(c);
+  }
   return n;
 }
 
+function svg(pathData, viewBox = "0 0 24 24", strokeWidth = 1.9) {
+  const ns = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(ns, "svg");
+  s.setAttribute("viewBox", viewBox);
+  s.setAttribute("fill", "none");
+  s.setAttribute("stroke", "currentColor");
+  s.setAttribute("stroke-width", String(strokeWidth));
+  s.setAttribute("stroke-linecap", "round");
+  s.setAttribute("stroke-linejoin", "round");
+  s.setAttribute("aria-hidden", "true");
+  for (const d of Array.isArray(pathData) ? pathData : [pathData]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    s.append(p);
+  }
+  return s;
+}
+
+const ICONS = {
+  sun: [
+    "M12 3v2", "M12 19v2", "M4.93 4.93l1.41 1.41", "M17.66 17.66l1.41 1.41",
+    "M3 12h2", "M19 12h2", "M4.93 19.07l1.41-1.41", "M17.66 6.34l1.41-1.41",
+    "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+  ],
+  moon: ["M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"],
+  drop: ["M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0Z"],
+  pulse: ["M3 12h4l3-7 4 14 3-7h4"],
+  grid: [
+    "M4 4h6v6H4Z", "M14 4h6v6h-6Z", "M4 14h6v6H4Z", "M14 14h6v6h-6Z",
+  ],
+  check: ["M5 12.5l4.2 4.2L19 7"],
+  chev: ["M6 9l6 6 6-6"],
+  link: ["M14 5h5v5", "M10 14L19 5", "M19 14v5H5V5h5"],
+};
+
+function toast(msg) {
+  clearTimeout(toastTimer);
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  toastTimer = setTimeout(() => {
+    toastEl.hidden = true;
+  }, 2200);
+}
+
+// ---------- Theme ----------
+function getTheme() {
+  const t = store.get("glow:theme", "system");
+  return t === "light" || t === "dark" ? t : "system";
+}
+
+function isDarkEffective(mode = getTheme()) {
+  if (mode === "dark") return true;
+  if (mode === "light") return false;
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
+function applyTheme(mode) {
+  store.set("glow:theme", mode);
+  const root = document.documentElement;
+  if (mode === "light" || mode === "dark") root.setAttribute("data-theme", mode);
+  else root.removeAttribute("data-theme");
+  const meta = document.getElementById("meta-theme");
+  if (meta) meta.setAttribute("content", isDarkEffective(mode) ? "#11100F" : "#F5F2EC");
+}
+
+function toggleThemeQuick() {
+  applyTheme(isDarkEffective() ? "light" : "dark");
+  route();
+}
+
+// ---------- Crypto ----------
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function deriveKey(pw, salt) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256" },
-    base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256" },
+    base,
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["decrypt"]
+  );
 }
 
 async function decrypt(pw) {
-  const buf = new Uint8Array(await (await fetch("data.bin", { cache: "no-store" })).arrayBuffer());
-  const salt = buf.slice(0, 16), iv = buf.slice(16, 28), body = buf.slice(28);
-  // Cache the derived key per salt, so a launch does not re-run PBKDF2.
+  const res = await fetch("data.bin");
+  if (!res.ok) throw new Error("fetch");
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const salt = buf.slice(0, 16);
+  const iv = buf.slice(16, 28);
+  const body = buf.slice(28);
   const cached = store.get("glow:key", null);
   let key;
   if (cached && cached.salt === b64(salt)) {
@@ -50,135 +168,1221 @@ async function decrypt(pw) {
 
 function showUnlock(msg) {
   tabs.hidden = true;
-  const input = el("input", { type: "password", autocomplete: "current-password", placeholder: "Passwort" });
-  const err = el("p", { class: "muted small" }, msg || "");
-  const form = el("form", { class: "unlock", onsubmit: async (e) => {
-    e.preventDefault();
-    err.textContent = "Entsperre …";
-    try {
-      localStorage.removeItem("glow:key");
-      data = await decrypt(input.value.trim());
-      store.set("glow:pw", input.value.trim());
-      start();
-    } catch { err.textContent = "Passwort falsch oder keine Daten geladen."; }
-  } }, el("h1", {}, "Glow-up"), input, el("button", { class: "primary", type: "submit" }, "Öffnen"), err);
+  const input = el("input", {
+    class: "unlock-input",
+    type: "password",
+    autocomplete: "current-password",
+    placeholder: "Passwort",
+  });
+  const err = el("p", { class: "muted small", style: "text-align:center" }, msg || "");
+  const form = el(
+    "form",
+    {
+      class: "unlock-wrap",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        err.textContent = "Entsperre …";
+        try {
+          store.del("glow:key");
+          const pw = input.value.trim();
+          data = await decrypt(pw);
+          store.set("glow:pw", pw);
+          start();
+        } catch {
+          err.textContent = "Passwort falsch oder keine Daten geladen.";
+        }
+      },
+    },
+    el(
+      "div",
+      { class: "unlock-card" },
+      el(
+        "div",
+        { class: "unlock-head" },
+        el("div", { class: "unlock-mark" }, el("span", { class: "unlock-dot" })),
+        el("h1", {}, "Anmelden"),
+        el("p", { class: "muted small" }, "Lokal entschlüsselt, offline verfügbar")
+      ),
+      input,
+      el("button", { class: "btn-primary", type: "submit" }, "Öffnen"),
+      err
+    )
+  );
   view.replaceChildren(form);
   input.focus();
 }
 
-// ---------- Today ----------
-const iso = (d) => d.toLocaleDateString("sv-SE");
-function shift(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+// ---------- State helpers ----------
+function phaseFor(h, dIso) {
+  return h.phasen.find((p) => !p.bis || dIso <= p.bis) || h.phasen[h.phasen.length - 1];
+}
 
-function evening(h, d) {
+function eveningSummary(h, d) {
+  const dIso = iso(d);
   const wd = WD[d.getDay()];
-  const phase = h.phasen.find((p) => !p.bis || iso(d) <= p.bis);
-  let s = h.abend_plan[wd] || "–";
-  if (!phase.tage.includes(wd)) s = s.replace(h.phasen_wirkstoff, "").replace(/^\s*\+\s*/, "");
-  if (!phase.maske) s = s.replace(/\s*\+?\s*Maske/, "");
-  s = s.trim();
-  return s ? s[0].toUpperCase() + s.slice(1) : "Nur pflegen";
+  const phase = phaseFor(h, dIso);
+  let s = h.abend_plan[wd] || "";
+  const active = h.phasen_wirkstoff;
+  if (!phase.tage.includes(wd)) s = s.replace(active, "").replace(/^\s*\+\s*/, "");
+  if (!phase.maske) s = s.replace(/\s*\+?\s*Maske/i, "");
+  s = s.replace(/\s*\+\s*$/, "").trim();
+  if (!s) return { label: data.ui.today.rest, caution: phase.hinweis || data.ui.today.cautionRest, isRest: true };
+  const label = s[0].toUpperCase() + s.slice(1);
+  let caution = phase.hinweis || "";
+  if (/lotion/i.test(label)) caution = data.ui.today.cautionLotion;
+  else if (/maske/i.test(label)) caution = data.ui.today.cautionMask;
+  else if (/pause/i.test(label)) caution = data.ui.today.cautionRest;
+  return { label, caution, isRest: /pause/i.test(label) };
 }
 
-function checksFor(h, d) {
-  return h.checks.filter((c) => !c.nur || c.nur.includes(WD[d.getDay()]));
+function getChecks(dIso) {
+  return store.get("glow:checks", {})[dIso] || {};
 }
 
-function renderToday() {
-  const h = data.heute;
-  const today = new Date();
-  const d = shift(today, dayOffset);
-  const key = iso(d);
+function setCheck(dIso, id, val) {
   const all = store.get("glow:checks", {});
-  const done = all[key] || {};
+  all[dIso] = { ...(all[dIso] || {}), [id]: val };
+  store.set("glow:checks", all);
+}
 
-  const title = dayOffset === 0 ? "Heute" : dayOffset === -1 ? "Gestern" : d.toLocaleDateString("de-DE", { weekday: "long" });
-  const header = el("div", {},
-    el("div", { class: "day" },
+function getStepState(dIso, period) {
+  const all = store.get("glow:steps", {});
+  return all[dIso]?.[period] || {};
+}
+
+function setStepState(dIso, period, stepId, val) {
+  const all = store.get("glow:steps", {});
+  all[dIso] = all[dIso] || {};
+  all[dIso][period] = { ...(all[dIso][period] || {}), [stepId]: val };
+  store.set("glow:steps", all);
+}
+
+function getSkin(dIso) {
+  return store.get("glow:skin", {})[dIso] || null;
+}
+
+function setSkin(dIso, val) {
+  const all = store.get("glow:skin", {});
+  if (val) all[dIso] = val;
+  else delete all[dIso];
+  store.set("glow:skin", all);
+}
+
+function getTodo(id, fallback = false) {
+  const all = store.get("glow:todo", {});
+  return id in all ? !!all[id] : fallback;
+}
+
+function setTodo(id, val) {
+  const all = store.get("glow:todo", {});
+  all[id] = !!val;
+  store.set("glow:todo", all);
+}
+
+function checkRow({ title, sub, done, disabled, onToggle }) {
+  return el(
+    "li",
+    {},
+    el(
+      "button",
+      {
+        type: "button",
+        class: `row-btn${done ? " done" : ""}`,
+        disabled: !!disabled,
+        "aria-pressed": done ? "true" : "false",
+        onclick: onToggle,
+      },
+      el("span", { class: "check-circle" }, svg(ICONS.check, "0 0 24 24", 2.6)),
+      el("span", { class: "row-text" }, el("span", { class: "row-title" }, title), sub ? el("span", { class: "row-sub" }, sub) : null)
+    )
+  );
+}
+
+function segmentedControl(options, activeId, cls, onSelect) {
+  return el(
+    "div",
+    { class: `seg ${cls}` },
+    options.map((o) =>
+      el(
+        "button",
+        {
+          type: "button",
+          class: o.id === activeId ? "on" : "",
+          "aria-pressed": o.id === activeId ? "true" : "false",
+          onclick: () => onSelect(o.id),
+        },
+        o.icon ? svg(ICONS[o.icon], "0 0 24 24", 1.9) : null,
+        o.label
+      )
+    )
+  );
+}
+
+function todoCard(title, items) {
+  if (!items || !items.length) return null;
+  return el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, title)),
+    el(
+      "div",
+      { class: "card" },
+      el(
+        "ul",
+        { class: "rows" },
+        items.map((it) => {
+          const done = getTodo(it.id, it.defaultDone);
+          return checkRow({
+            title: it.label || it.text,
+            sub: it.label ? it.text : it.sub || "",
+            done,
+            onToggle: () => {
+              setTodo(it.id, !done);
+              route(true);
+            },
+          });
+        })
+      )
+    )
+  );
+}
+
+function themeButton() {
+  const dark = isDarkEffective();
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "icon-btn",
+      "aria-label": dark ? "Hell" : "Dunkel",
+      onclick: toggleThemeQuick,
+    },
+    svg(dark ? ICONS.sun : ICONS.moon)
+  );
+}
+
+// ---------- View: Today ----------
+function renderToday() {
+  const u = data.ui.today;
+  const h = data.heute;
+  const tIso = todayIso();
+  if (!selectedIso) selectedIso = tIso;
+  if (!periodMode) periodMode = new Date().getHours() < 14 ? "am" : "pm";
+
+  const d = fromIso(selectedIso);
+  const isFuture = selectedIso > tIso;
+  const isToday = selectedIso === tIso;
+  const yIso = iso(shift(new Date(), -1));
+
+  const title = isToday
+    ? u.titleToday
+    : selectedIso === yIso
+      ? u.titleYesterday
+      : d.toLocaleDateString("de-DE", { weekday: "long" });
+  const dateLabel = d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+
+  const header = el(
+    "header",
+    { class: "head" },
+    el(
+      "div",
+      { class: "head-text" },
       el("h1", {}, title),
-      el("div", { class: "nav" },
-        el("button", { "aria-label": "Tag zurück", onclick: () => { dayOffset--; renderToday(); } }, "‹"),
-        dayOffset < 0 ? el("button", { "aria-label": "Tag vor", onclick: () => { dayOffset++; renderToday(); } }, "›") : null)),
-    el("p", { class: "muted" }, d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" })));
+      el("p", { class: "muted small" }, dateLabel)
+    ),
+    el(
+      "div",
+      { class: "head-actions" },
+      !isToday
+        ? el(
+            "button",
+            {
+              type: "button",
+              class: "jump-btn",
+              onclick: () => {
+                selectedIso = tIso;
+                renderToday();
+              },
+            },
+            u.backToday
+          )
+        : null,
+      themeButton()
+    )
+  );
 
-  const morning = [el("h2", {}, "Morgens"), el("p", {}, h.morgens)];
-  const night = [el("h2", {}, "Abends"), el("p", { class: "big" }, evening(h, d)),
-    el("p", { class: "muted small" }, h.abend_grund)];
-  const routine = today.getHours() < 12 || dayOffset !== 0 ? [...morning, ...night] : [...night, ...morning];
+  // 7-day strip (current Mon-Sun week around today)
+  const todayDate = new Date();
+  const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
+  const allChecks = store.get("glow:checks", {});
+  const strip = el(
+    "div",
+    { class: "week-strip" },
+    [...Array(7)].map((_, i) => {
+      const wdDate = shift(monday, i);
+      const wdIso = iso(wdDate);
+      const dayDone = allChecks[wdIso] && Object.values(allChecks[wdIso]).some(Boolean);
+      const cls = [
+        "day-btn",
+        wdIso === selectedIso ? "is-selected" : "",
+        wdIso === tIso ? "is-today" : "",
+        wdIso > tIso ? "is-future" : "",
+        dayDone ? "has-log" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return el(
+        "button",
+        {
+          type: "button",
+          class: cls,
+          "aria-pressed": wdIso === selectedIso ? "true" : "false",
+          onclick: () => {
+            selectedIso = wdIso;
+            renderToday();
+          },
+        },
+        el("span", { class: "wd" }, WD[wdDate.getDay()]),
+        el("span", { class: "dn" }, String(wdDate.getDate())),
+        el("span", { class: "dot" })
+      );
+    })
+  );
 
-  const list = el("ul", { class: "checks" }, checksFor(h, d).map((c) => {
-    const input = el("input", { type: "checkbox", onchange: (e) => {
-      const a = store.get("glow:checks", {});
-      a[key] = { ...(a[key] || {}), [c.id]: e.target.checked };
-      store.set("glow:checks", a);
-      renderWeek();
-    } });
-    input.checked = !!done[c.id];
-    return el("li", {}, el("label", {}, input, el("span", { class: "box" }), el("span", {}, c.label)));
-  }));
+  // AM / PM segmented control
+  const ampm = segmentedControl(
+    [
+      { id: "am", label: u.morning, icon: "sun" },
+      { id: "pm", label: u.evening, icon: "moon" },
+    ],
+    periodMode,
+    "seg-2",
+    (id) => {
+      periodMode = id;
+      renderToday();
+    }
+  );
 
-  const week = el("ul", { class: "week" });
-  function renderWeek() {
-    const a = store.get("glow:checks", {});
-    const monday = shift(d, -((d.getDay() + 6) % 7));
-    const days = [...Array(7)].map((_, i) => shift(monday, i));
-    week.replaceChildren(...h.checks.map((c) => {
-      const target = c.nur ? c.nur.length : 7;
-      const n = days.filter((x) => a[iso(x)]?.[c.id]).length;
-      return el("li", {}, el("span", {}, c.label), el("span", {}, `${n} von ${target}`));
-    }));
+  // Active routine card
+  const night = eveningSummary(h, d);
+  let steps = periodMode === "am"
+    ? (minimalMode ? h.minimal_am : h.morgens_steps)
+    : (minimalMode ? h.minimal_pm : h.abend_steps);
+
+  steps = steps
+    .filter((s) => !(s.slot === "active" && night.isRest))
+    .map((s) => (s.slot === "active" ? { ...s, name: night.label, note: s.note } : s));
+
+  const stepState = getStepState(selectedIso, periodMode);
+  const doneCount = steps.filter((s) => !!stepState[s.id]).length;
+  const pct = steps.length ? Math.round((doneCount / steps.length) * 100) : 0;
+  const requiredDone = steps.length > 0 && steps.every((s) => s.optional || !!stepState[s.id]);
+  const habitKey = periodMode === "am" ? "morgen" : "abend";
+  const routineStatus = isFuture
+    ? u.futureHint
+    : minimalMode
+      ? u.minimalActive
+      : requiredDone
+        ? u.done
+        : u.stepsOf.replace("{n}", String(doneCount)).replace("{t}", String(steps.length));
+
+  const routineCard = el(
+    "section",
+    { class: "card" },
+    el(
+      "div",
+      { class: "routine-top" },
+      el("h2", { class: requiredDone ? "tone-ok" : "" }, routineStatus),
+      el(
+        "button",
+        {
+          type: "button",
+          class: `toggle-btn${minimalMode ? " on" : ""}`,
+          "aria-pressed": minimalMode ? "true" : "false",
+          onclick: () => {
+            minimalMode = !minimalMode;
+            renderToday();
+          },
+        },
+        u.minimal
+      )
+    ),
+    el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${isFuture ? 0 : pct}%` })),
+    periodMode === "pm" && !minimalMode
+      ? el(
+          "div",
+          { class: night.isRest ? "inset" : "inset-accent" },
+          el("span", { class: "inset-title" }, night.label),
+          night.caution ? el("span", { class: "small ink2" }, night.caution) : null
+        )
+      : null,
+    el(
+      "ul",
+      { class: "rows" },
+      steps.map((s) => {
+        const checked = !isFuture && !!stepState[s.id];
+        return checkRow({
+          title: s.name,
+          sub: s.note,
+          done: checked,
+          disabled: isFuture,
+          onToggle: () => {
+            const next = !checked;
+            setStepState(selectedIso, periodMode, s.id, next);
+            const updated = getStepState(selectedIso, periodMode);
+            const allReq = steps.every((x) => x.optional || !!updated[x.id]);
+            setCheck(selectedIso, habitKey, allReq);
+            renderToday();
+          },
+        });
+      })
+    )
+  );
+
+  // Daily habits card (scheduled vs bonus)
+  const dayChecks = getChecks(selectedIso);
+  const wd = WD[d.getDay()];
+  const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend");
+  const scheduled = coreHabits.filter((c) => !c.nur || c.nur.includes(wd));
+  const bonus = coreHabits.filter((c) => c.nur && !c.nur.includes(wd));
+
+  const habitList = (list) =>
+    el(
+      "ul",
+      { class: "rows" },
+      list.map((c) => {
+        const done = !isFuture && !!dayChecks[c.id];
+        return checkRow({
+          title: c.label,
+          sub: c.sub,
+          done,
+          disabled: isFuture,
+          onToggle: () => {
+            setCheck(selectedIso, c.id, !done);
+            renderToday();
+          },
+        });
+      })
+    );
+
+  const checksSection = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.checksTitle)),
+    el("div", { class: "card" }, habitList(scheduled)),
+    bonus.length
+      ? el(
+          "div",
+          { class: "card" },
+          el("div", { class: "routine-top" }, el("span", { class: "small muted" }, u.bonusTitle)),
+          habitList(bonus)
+        )
+      : null
+  );
+
+  // 1-tap skin check-in
+  const skinVal = isFuture ? null : getSkin(selectedIso);
+  const skinSection = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.skinTitle)),
+    el(
+      "div",
+      { class: "seg seg-3" },
+      u.skinOptions.map((o) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: o.id === skinVal ? "on" : "",
+            disabled: isFuture,
+            "aria-pressed": o.id === skinVal ? "true" : "false",
+            onclick: () => {
+              setSkin(selectedIso, o.id === skinVal ? null : o.id);
+              renderToday();
+            },
+          },
+          o.label
+        )
+      )
+    )
+  );
+
+  view.replaceChildren(header, strip, ampm, routineCard, checksSection, skinSection);
+}
+
+// ---------- View: Glow-up (Plan / Regal & Termine / Garderobe) ----------
+function renderPlan() {
+  const u = data.ui.plan;
+  const g = data.glow;
+  const w = data.garderobe;
+  const h = data.heute;
+  const tIso = todayIso();
+  const todayWd = WD[new Date().getDay()];
+  const curPhase = phaseFor(h, tIso);
+
+  const header = el(
+    "header",
+    { class: "head" },
+    el("div", { class: "head-text" }, el("h1", {}, u.title)),
+    el("div", { class: "head-actions" }, themeButton())
+  );
+
+  const seg = segmentedControl(u.segments, planTab, "seg-3", (id) => {
+    planTab = id;
+    renderPlan();
+  });
+
+  const nodes = [header, seg];
+
+  if (planTab === "routine") {
+    const order = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+    const weekCard = el(
+      "section",
+      { class: "section-stack" },
+      el("div", { class: "section-head" }, el("h2", {}, u.weekTitle)),
+      el(
+        "div",
+        { class: "card" },
+        order.map((wd) => {
+          const full = g.abend_plan[wd] || "";
+          const activeNow = curPhase.tage.includes(wd);
+          let shown = full;
+          if (!activeNow) shown = shown.replace(g.phasen_wirkstoff, "").replace(/^\s*\+\s*/, "");
+          if (!curPhase.maske) shown = shown.replace(/\s*\+?\s*Maske/i, "");
+          shown = shown.trim() || data.ui.today.rest;
+          const note = shown !== full ? full : "";
+          return el(
+            "div",
+            { class: `plan-row${wd === todayWd ? " is-today" : ""}` },
+            el("span", { class: "plan-day" }, wd),
+            el("span", { class: "plan-val" }, shown),
+            note ? el("span", { class: "plan-note" }, note) : null
+          );
+        })
+      )
+    );
+
+    const phaseCard = el(
+      "section",
+      { class: "section-stack" },
+      el("div", { class: "section-head" }, el("h2", {}, u.phaseTitle)),
+      el(
+        "div",
+        { class: "card" },
+        g.phasen_text.map((p, idx) => {
+          const ph = g.phasen[idx];
+          const isCurrent = ph && ph.bis === curPhase.bis;
+          return el(
+            "div",
+            { class: `phase-block${isCurrent ? " is-current" : ""}` },
+            el(
+              "div",
+              { class: "phase-top" },
+              el("span", { class: "kv-label phase-name" }, p.label),
+              isCurrent ? el("span", { class: "phase-state" }, u.phaseActive) : null
+            ),
+            el("span", { class: "kv-value" }, p.text)
+          );
+        })
+      )
+    );
+
+    const rulesCard = el(
+      "section",
+      { class: "card-pad" },
+      el("h2", {}, u.pickingTitle),
+      el("p", { class: "small ink2" }, g.gegen_druecken),
+      g.abend_regeln.length
+        ? el(
+            "ul",
+            { class: "simple-list" },
+            g.abend_regeln.map((r) => el("li", {}, r))
+          )
+        : null,
+      g.fortschritt ? el("h3", {}, u.photoTitle) : null,
+      g.fortschritt ? el("p", { class: "small ink2" }, g.fortschritt) : null
+    );
+
+    const roadmapFold = el(
+      "details",
+      { class: "fold" },
+      el(
+        "summary",
+        {},
+        el("span", {}, u.roadmapTitle),
+        svg(ICONS.chev, "0 0 24 24", 2).cloneNode(true)
+      ),
+      el(
+        "div",
+        { class: "fold-body" },
+        el(
+          "ul",
+          { class: "kv-list" },
+          g.roadmap.map((r) =>
+            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, r.label), el("span", { class: "kv-value" }, r.text))
+          )
+        )
+      )
+    );
+    roadmapFold.querySelector("svg").classList.add("fold-chevron");
+
+    nodes.push(weekCard, phaseCard, rulesCard, roadmapFold);
+  } else if (planTab === "shelf") {
+    const buy = todoCard(u.buyTitle, g.kaufen);
+    if (buy) nodes.push(buy);
+
+    const sortedTerms = [...g.termine].sort(
+      (a, b) => Number(getTodo(a.id, false)) - Number(getTodo(b.id, false))
+    );
+    const termsSection = el(
+      "section",
+      { class: "section-stack" },
+      el("div", { class: "section-head" }, el("h2", {}, u.datesTitle)),
+      el(
+        "div",
+        { class: "card" },
+        el(
+          "ul",
+          { class: "rows" },
+          sortedTerms.map((t) => {
+            const done = getTodo(t.id, false);
+            const meta = [t.next, t.rhythmus ? u.rhythmPrefix + t.rhythmus : "", t.letzter ? u.lastPrefix + t.letzter : ""]
+              .filter(Boolean)
+              .join(", ");
+            return checkRow({
+              title: t.was,
+              sub: meta,
+              done,
+              onToggle: () => {
+                setTodo(t.id, !done);
+                renderPlan();
+              },
+            });
+          })
+        )
+      )
+    );
+    nodes.push(termsSection);
+
+    const shelfSection = el(
+      "section",
+      { class: "section-stack" },
+      el("div", { class: "section-head" }, el("h2", {}, u.shelfTitle)),
+      el(
+        "div",
+        { class: "card-pad" },
+        el(
+          "ul",
+          { class: "kv-list" },
+          g.produkte.map((grp) =>
+            el(
+              "li",
+              { class: "kv-item" },
+              el("span", { class: "kv-label" }, grp.gruppe),
+              el("span", { class: "kv-value" }, grp.eintraege.join(", "))
+            )
+          )
+        )
+      )
+    );
+    nodes.push(shelfSection);
+  } else {
+    nodes.push(
+      el("section", { class: "card-pad" }, el("h2", {}, u.wardrobeGoal), el("p", { class: "small ink2" }, w.ziel))
+    );
+    const shop = todoCard(u.wardrobeShop, w.einkauf);
+    if (shop) nodes.push(shop);
+
+    if (w.outfits.length) {
+      nodes.push(
+        el(
+          "section",
+          { class: "card-pad" },
+          el("h2", {}, u.wardrobeOutfits),
+          el(
+            "ul",
+            { class: "kv-list" },
+            w.outfits.map((o) =>
+              el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, o.anlass), el("span", { class: "kv-value" }, o.outfit))
+            )
+          )
+        )
+      );
+    }
+
+    if (w.inventar.length) {
+      nodes.push(
+        el(
+          "section",
+          { class: "card-pad" },
+          el("h2", {}, u.wardrobeInventory),
+          el("ul", { class: "simple-list" }, w.inventar.map((row) => el("li", {}, row.filter(Boolean).join(", "))))
+        )
+      );
+    }
+
+    nodes.push(
+      el(
+        "section",
+        { class: "card-pad" },
+        el("h2", {}, u.wardrobePresence),
+        el(
+          "ul",
+          { class: "kv-list" },
+          w.auftreten.map((a) =>
+            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, a.label), el("span", { class: "kv-value" }, a.text))
+          )
+        )
+      )
+    );
+
+    const filledStyle = w.leitplanken.filter((l) => l.value && !l.value.startsWith("–"));
+    nodes.push(
+      el(
+        "section",
+        { class: "card-pad" },
+        el("h2", {}, u.wardrobeRules),
+        el("ul", { class: "simple-list" }, w.regeln.map((r) => el("li", {}, r))),
+        filledStyle.length ? el("h3", {}, u.wardrobeStyle) : null,
+        filledStyle.length
+          ? el(
+              "ul",
+              { class: "kv-list" },
+              filledStyle.map((l) =>
+                el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, l.label), el("span", { class: "kv-value" }, l.value))
+              )
+            )
+          : null
+      )
+    );
+
+    const steps = todoCard(u.wardrobeSteps, w.schritte);
+    if (steps) nodes.push(steps);
   }
-  renderWeek();
 
-  const dates = el("ul", { class: "dates" }, h.termine.map((t) =>
-    el("li", {}, el("strong", {}, t.was), " ", el("span", { class: "muted" }, t.next))));
-
-  view.replaceChildren(header, ...routine,
-    el("p", { class: "muted small" }, "Minimalversion zählt als geschafft: " + h.minimal),
-    el("h2", {}, "Abhaken"), list,
-    el("h2", {}, "Diese Woche"), week,
-    el("h2", {}, "Behandlungen"), dates,
-    el("p", { class: "stand muted" }, "Stand " + data.stand));
+  view.replaceChildren(...nodes);
 }
 
-// ---------- Pages and routing ----------
-function renderPage(id) {
-  const page = data.pages.find((p) => p.id === id);
-  const article = el("article");
-  article.innerHTML = page.html;
-  view.replaceChildren(article);
+// ---------- View: Health ----------
+function makeFold(title, sub, toneClass, bodyNodes) {
+  const chev = svg(ICONS.chev, "0 0 24 24", 2);
+  chev.classList.add("fold-chevron");
+  return el(
+    "details",
+    { class: "fold" },
+    el(
+      "summary",
+      {},
+      el(
+        "span",
+        { class: "fold-sum-text" },
+        el("span", {}, title),
+        sub ? el("span", { class: `small ${toneClass || "muted"}` }, sub) : null
+      ),
+      chev
+    ),
+    el("div", { class: "fold-body" }, bodyNodes)
+  );
 }
 
-function route() {
-  const id = location.hash.slice(1) || "heute";
-  const known = id === "heute" || data.pages.some((p) => p.id === id);
-  const current = known ? id : "heute";
-  for (const a of tabs.children) a.toggleAttribute("aria-current", a.dataset.id === current);
-  tabs.querySelector("[aria-current]")?.setAttribute("aria-current", "page");
-  if (current === "heute") renderToday(); else renderPage(current);
-  window.scrollTo(0, 0);
+function renderHealth() {
+  const u = data.ui.health;
+  const x = data.health;
+
+  const header = el(
+    "header",
+    { class: "head" },
+    el("div", { class: "head-text" }, el("h1", {}, u.title)),
+    el("div", { class: "head-actions" }, themeButton())
+  );
+
+  const seg = segmentedControl(u.segments, healthTab, "seg-3", (id) => {
+    healthTab = id;
+    renderHealth();
+  });
+
+  const nodes = [header, seg];
+
+  if (healthTab === "protocol") {
+    nodes.push(
+      el(
+        "section",
+        { class: "card-pad" },
+        el("h2", {}, u.protocolTitle),
+        el(
+          "ul",
+          { class: "kv-list" },
+          x.protokoll.map((p) =>
+            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, p.label), el("span", { class: "kv-value" }, p.text))
+          )
+        )
+      ),
+      el(
+        "section",
+        { class: "card-pad" },
+        el("h2", {}, u.hierarchyTitle),
+        el(
+          "ul",
+          { class: "simple-list" },
+          x.hierarchie.map((line) => el("li", {}, line))
+        )
+      )
+    );
+    const steps = todoCard(u.stepsTitle, x.schritte);
+    if (steps) nodes.push(steps);
+  } else if (healthTab === "lab") {
+    const lab = todoCard(u.labTitle, x.blutbild);
+    if (lab) nodes.push(lab);
+    if (x.blut_hinweis) nodes.push(el("p", { class: "tiny muted", style: "padding:0 6px" }, x.blut_hinweis));
+
+    nodes.push(
+      el(
+        "section",
+        { class: "section-stack" },
+        el("div", { class: "section-head" }, el("h2", {}, u.tagsTitle)),
+        el(
+          "div",
+          { class: "card" },
+          el(
+            "div",
+            { class: "tag-grid" },
+            x.tracker_tags.map((t) =>
+              el("div", { class: "tag-row" }, el("span", { class: "tag-name" }, t.tag), el("span", { class: "tag-desc" }, t.desc))
+            )
+          ),
+          x.vo2_hinweis
+            ? el("div", { class: "inset" }, el("span", { class: "kv-label" }, u.vo2Title), el("span", { class: "small ink2" }, x.vo2_hinweis))
+            : null
+        )
+      )
+    );
+
+    nodes.push(
+      el(
+        "section",
+        { class: "section-stack" },
+        el("div", { class: "section-head" }, el("h2", {}, u.measureTitle)),
+        el(
+          "div",
+          { class: "card-pad" },
+          el(
+            "ul",
+            { class: "kv-list" },
+            x.mess_system.map((m) =>
+              el(
+                "li",
+                { class: "kv-item" },
+                el("span", { class: "kv-label" }, m.bereich),
+                el("span", { class: "kv-value" }, m.messgroesse),
+                el("span", { class: "tiny muted" }, [m.werkzeug, m.rhythmus, m.ziel].filter(Boolean).join(", "))
+              )
+            )
+          )
+        )
+      )
+    );
+  } else {
+    nodes.push(el("div", { class: "section-head" }, el("h2", {}, u.evidenceTitle)));
+    for (const ev of x.evidenz) {
+      const toneCls = ev.tone === "ok" ? "tone-ok" : ev.tone === "warn" ? "tone-warn" : "tone-neutral";
+      const body = [
+        el("p", { class: "small ink2" }, ev.text),
+        ev.links.length
+          ? el(
+              "div",
+              { class: "link-list" },
+              ev.links.map((l) =>
+                el("a", { class: "ext-link", href: l.url, target: "_blank", rel: "noopener" }, l.label, svg(ICONS.link, "0 0 24 24", 1.8))
+              )
+            )
+          : null,
+      ];
+      nodes.push(makeFold(ev.thema, ev.urteil, toneCls, body));
+    }
+
+    if (x.trend_radar.length) {
+      nodes.push(
+        makeFold(u.trendsTitle, "", "", [
+          el("ul", { class: "simple-list" }, x.trend_radar.map((t) => el("li", {}, t))),
+        ])
+      );
+    }
+
+    const q = x.quellen;
+    if (q.listen.length || q.accounts.length || q.studien.length) {
+      const qBody = [];
+      if (q.listen.length) {
+        qBody.push(el("h3", {}, u.listsLabel));
+        qBody.push(
+          el(
+            "div",
+            { class: "link-list" },
+            q.listen.map((l) => el("a", { class: "ext-link", href: l.url, target: "_blank", rel: "noopener" }, l.label))
+          )
+        );
+      }
+      if (q.accounts.length) {
+        qBody.push(el("h3", {}, u.accountsLabel));
+        qBody.push(
+          el(
+            "div",
+            { class: "link-list" },
+            q.accounts.map((l) => el("a", { class: "ext-link", href: l.url, target: "_blank", rel: "noopener" }, l.label))
+          )
+        );
+      }
+      if (q.studien.length) {
+        qBody.push(el("h3", {}, u.studiesLabel));
+        qBody.push(
+          el(
+            "ul",
+            { class: "kv-list" },
+            q.studien.map((st) =>
+              el(
+                "li",
+                { class: "kv-item" },
+                st.label ? el("span", { class: "kv-label" }, st.label) : null,
+                el(
+                  "div",
+                  { class: "link-list" },
+                  st.links.map((l) => el("a", { class: "ext-link", href: l.url, target: "_blank", rel: "noopener" }, l.label))
+                )
+              )
+            )
+          )
+        );
+      }
+      nodes.push(makeFold(u.sourcesTitle, "", "", qBody));
+    }
+  }
+
+  view.replaceChildren(...nodes);
+}
+
+// ---------- View: History (Verlauf) ----------
+function buildWeekMarkdown() {
+  const u = data.ui.history;
+  const h = data.heute;
+  const allChecks = store.get("glow:checks", {});
+  const allSkin = store.get("glow:skin", {});
+  const todayDate = new Date();
+  const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
+  const days = [...Array(7)].map((_, i) => shift(monday, i));
+  const startLabel = monday.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+  const endLabel = days[6].toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+
+  const lines = [`## ${u.exportHeading} (${startLabel} bis ${endLabel})`];
+  for (const c of h.checks) {
+    const target = c.nur ? c.nur.length : 7;
+    const n = days.filter((d) => allChecks[iso(d)]?.[c.id]).length;
+    lines.push(`- ${c.label}: ${n}/${target}`);
+  }
+  const skinCounts = {};
+  for (const d of days) {
+    const v = allSkin[iso(d)];
+    if (v) skinCounts[v] = (skinCounts[v] || 0) + 1;
+  }
+  const skinParts = data.ui.today.skinOptions
+    .filter((o) => skinCounts[o.id])
+    .map((o) => `${o.label} ${skinCounts[o.id]}×`);
+  if (skinParts.length) lines.push(`- ${u.skinRowLabel}: ${skinParts.join(", ")}`);
+  return lines.join("\n");
+}
+
+function downloadBackup() {
+  const dump = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    checks: store.get("glow:checks", {}),
+    steps: store.get("glow:steps", {}),
+    skin: store.get("glow:skin", {}),
+    todo: store.get("glow:todo", {}),
+    theme: getTheme(),
+  };
+  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: `backup-${todayIso()}.json` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function renderHistory() {
+  const u = data.ui.history;
+  const h = data.heute;
+  const tIso = todayIso();
+  const todayDate = new Date();
+  const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
+  const weekDays = [...Array(7)].map((_, i) => shift(monday, i));
+  const last14 = [...Array(14)].map((_, i) => shift(todayDate, i - 13));
+  const allChecks = store.get("glow:checks", {});
+  const allSkin = store.get("glow:skin", {});
+
+  let weekHits = 0;
+  let weekTargets = 0;
+  let loggedDays = 0;
+  for (const d of weekDays) {
+    const k = iso(d);
+    if (k > tIso) continue;
+    const wd = WD[d.getDay()];
+    const rec = allChecks[k] || {};
+    if (Object.values(rec).some(Boolean) || allSkin[k]) loggedDays++;
+    for (const c of h.checks) {
+      if (!c.nur || c.nur.includes(wd)) {
+        weekTargets++;
+        if (rec[c.id]) weekHits++;
+      }
+    }
+  }
+  const weekPct = weekTargets ? Math.round((weekHits / weekTargets) * 100) : 0;
+  const elapsedDays = Math.min(7, ((todayDate.getDay() + 6) % 7) + 1);
+
+  const header = el(
+    "header",
+    { class: "head" },
+    el("div", { class: "head-text" }, el("h1", {}, u.title)),
+    el("div", { class: "head-actions" }, themeButton())
+  );
+
+  const kpis = el(
+    "div",
+    { class: "kpi-row" },
+    el(
+      "div",
+      { class: "kpi-box" },
+      el("span", { class: "kpi-num" }, `${weekPct} %`),
+      el("span", { class: "small muted" }, u.weekTitle)
+    ),
+    el(
+      "div",
+      { class: "kpi-box" },
+      el("span", { class: "kpi-num" }, `${loggedDays}/${elapsedDays}`),
+      el("span", { class: "small muted" }, u.daysLogged.replace("{n}", String(loggedDays)).replace("{t}", String(elapsedDays)))
+    )
+  );
+
+  const matrixCard = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.matrixTitle)),
+    el(
+      "div",
+      { class: "card-pad" },
+      h.checks.map((c) => {
+        let hits = 0;
+        let targets = 0;
+        const cells = last14.map((d) => {
+          const k = iso(d);
+          const scheduled = !c.nur || c.nur.includes(WD[d.getDay()]);
+          const done = !!allChecks[k]?.[c.id];
+          if (scheduled) {
+            targets++;
+            if (done) hits++;
+          }
+          const cls = [
+            "m-cell",
+            done ? "is-done" : scheduled ? "" : "is-off",
+            k === tIso ? "is-today" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return el("div", { class: cls });
+        });
+        const pct = targets ? Math.round((hits / targets) * 100) : 0;
+        return el(
+          "div",
+          { class: "matrix-item" },
+          el("div", { class: "matrix-head" }, el("span", { class: "small" }, c.label), el("span", { class: "matrix-pct" }, `${pct} %`)),
+          el("div", { class: "matrix-cells" }, cells)
+        );
+      }),
+      el(
+        "div",
+        { class: "matrix-item", style: "margin-top:4px" },
+        el(
+          "div",
+          { class: "matrix-head" },
+          el("span", { class: "small" }, u.skinRowLabel),
+          el(
+            "span",
+            { class: "tiny skin-legend" },
+            data.ui.today.skinOptions.map((o) =>
+              el("span", { class: o.id === "ruhig" ? "tone-ok" : o.id === "unrein" ? "tone-warn" : "" , style: o.id === "gereizt" ? "color:var(--accent);font-weight:600" : "" }, o.label)
+            )
+          )
+        ),
+        el(
+          "div",
+          { class: "matrix-cells" },
+          last14.map((d) => {
+            const k = iso(d);
+            const v = allSkin[k];
+            const cls = [
+              "m-cell",
+              v ? `is-${v}` : "",
+              k === tIso ? "is-today" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return el("div", { class: cls });
+          })
+        )
+      )
+    )
+  );
+
+  const fileInput = el("input", {
+    type: "file",
+    accept: "application/json",
+    hidden: true,
+    onchange: async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (parsed.checks) store.set("glow:checks", parsed.checks);
+        if (parsed.steps) store.set("glow:steps", parsed.steps);
+        if (parsed.skin) store.set("glow:skin", parsed.skin);
+        if (parsed.todo) store.set("glow:todo", parsed.todo);
+        if (parsed.theme) applyTheme(parsed.theme);
+        toast(u.imported);
+        renderHistory();
+      } catch {
+        toast(u.importError);
+      }
+    },
+  });
+
+  const exportCard = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.exportTitle)),
+    el(
+      "div",
+      { class: "card" },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn-accent",
+          onclick: async () => {
+            const text = buildWeekMarkdown();
+            try {
+              await navigator.clipboard.writeText(text);
+              toast(u.copied);
+            } catch {
+              const ta = el("textarea", { style: "position:fixed;opacity:0" }, text);
+              document.body.append(ta);
+              ta.select();
+              document.execCommand("copy");
+              ta.remove();
+              toast(u.copied);
+            }
+          },
+        },
+        u.copyWeek
+      ),
+      el(
+        "div",
+        { class: "btn-row" },
+        el("button", { type: "button", class: "btn-soft", onclick: downloadBackup }, u.downloadBackup),
+        el("button", { type: "button", class: "btn-soft", onclick: () => fileInput.click() }, u.importBackup)
+      ),
+      fileInput
+    )
+  );
+
+  const themeCard = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.appearanceTitle)),
+    el(
+      "div",
+      { class: "card" },
+      segmentedControl(u.themeOptions, getTheme(), "seg-3 seg-on-card", (mode) => {
+        applyTheme(mode);
+        renderHistory();
+      })
+    )
+  );
+
+  const footer = el(
+    "div",
+    { class: "stand-row" },
+    el("span", { class: "tiny muted" }, u.standPrefix + data.stand),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "link-btn",
+        onclick: () => {
+          store.del("glow:pw");
+          store.del("glow:key");
+          data = null;
+          showUnlock();
+        },
+      },
+      u.lockButton
+    )
+  );
+
+  view.replaceChildren(header, kpis, matrixCard, exportCard, themeCard, footer);
+}
+
+// ---------- Routing & startup ----------
+function route(keepScroll = false) {
+  const hash = location.hash.slice(1) || "today";
+  const current = ["today", "plan", "health", "history"].includes(hash) ? hash : "today";
+  for (const a of tabs.children) {
+    if (a.dataset.id === current) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  const y = window.scrollY;
+  if (current === "today") renderToday();
+  else if (current === "plan") renderPlan();
+  else if (current === "health") renderHealth();
+  else renderHistory();
+  window.scrollTo(0, keepScroll ? y : 0);
 }
 
 function start() {
-  tabs.replaceChildren(...[{ id: "heute", label: "Heute" }, ...data.pages].map((p) => {
-    const a = el("a", { href: "#" + p.id }, p.label);
-    a.dataset.id = p.id;
-    return a;
-  }));
+  document.title = data.ui.brand;
+  tabs.replaceChildren(
+    ...data.ui.tabs.map((t) => {
+      const a = el("a", { href: "#" + t.id }, svg(ICONS[t.icon]), el("span", {}, t.label));
+      a.dataset.id = t.id;
+      return a;
+    })
+  );
   tabs.hidden = false;
   route();
 }
 
 window.addEventListener("hashchange", () => data && route());
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && data && (location.hash || "#heute") === "#heute") renderToday();
+  if (document.visibilityState === "visible" && data && (location.hash || "#today") === "#today") {
+    selectedIso = todayIso();
+    renderToday();
+  }
 });
+
+if (window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (getTheme() === "system") applyTheme("system");
+  });
+}
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 
 (async () => {
   const pw = store.get("glow:pw", null);
   if (!pw) return showUnlock();
-  try { data = await decrypt(pw); start(); }
-  catch { showUnlock("Bitte Passwort neu eingeben."); }
+  try {
+    data = await decrypt(pw);
+    start();
+  } catch {
+    showUnlock("Bitte Passwort neu eingeben.");
+  }
 })();

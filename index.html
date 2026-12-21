@@ -3,123 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Glow-up</title>
+<title>Routine</title>
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Glow-up">
+<meta name="apple-mobile-web-app-title" content="Routine">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F5F2EC" id="meta-theme">
 <meta name="robots" content="noindex">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
-<style>
-:root {
-  --bg: #ffffff; --text: #141414; --muted: #6b6b6b; --line: #e6e6e6;
-  --accent: #b0122e; --on-accent: #ffffff;
-  --gutter: 20px; --frame-r: 14px; --frame-p: 4px;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0e0e0e; --text: #f2f2f2; --muted: #9a9a9a; --line: #262626;
-          --accent: #ff5468; --on-accent: #0e0e0e; }
-}
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html { -webkit-text-size-adjust: 100%; }
-body {
-  margin: 0; background: var(--bg); color: var(--text);
-  font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-}
-main {
-  max-width: 620px; margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 28px) calc(env(safe-area-inset-right) + var(--gutter))
-           calc(env(safe-area-inset-bottom) + 96px) calc(env(safe-area-inset-left) + var(--gutter));
-}
-h1 { font-size: 34px; line-height: 1.15; margin: 0 0 24px; font-weight: 700; }
-h2 { font-size: 22px; line-height: 1.25; margin: 40px 0 10px; font-weight: 700; }
-h3 { font-size: 18px; margin: 28px 0 8px; }
-p, li { margin: 0 0 10px; }
-ul, ol { padding-left: 22px; margin: 0 0 14px; }
-a { color: var(--accent); }
-.muted { color: var(--muted); }
-.small { font-size: 15px; }
-
-/* Unlock */
-.unlock { min-height: 70vh; display: flex; flex-direction: column; justify-content: center; }
-input[type=password] {
-  width: 100%; font: inherit; font-size: 20px; padding: 14px 16px; margin: 8px 0 14px;
-  border: 1.5px solid var(--line); border-radius: var(--frame-r); background: var(--bg); color: var(--text);
-}
-input[type=password]:focus { outline: none; border-color: var(--accent); }
-button.primary {
-  width: 100%; font: inherit; font-weight: 600; padding: 14px; border: 0;
-  border-radius: var(--frame-r); background: var(--accent); color: var(--on-accent);
-}
-
-/* Today */
-.day { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.day h1 { margin-bottom: 4px; }
-.nav { display: flex; gap: 4px; flex-shrink: 0; }
-.nav button {
-  font: inherit; font-size: 22px; width: 44px; height: 44px; border: 0; background: none;
-  color: var(--accent); border-radius: 22px;
-}
-.back { font: inherit; font-size: 15px; border: 0; background: none; color: var(--accent); padding: 0; }
-.big { font-size: 24px; font-weight: 600; line-height: 1.3; margin: 0 0 6px; }
-.checks { list-style: none; padding: 0; margin: 0; }
-.checks li { margin: 0; }
-.checks label {
-  display: flex; align-items: center; gap: 14px; padding: 11px 0; font-size: 18px; cursor: pointer;
-}
-.checks input { position: absolute; opacity: 0; pointer-events: none; }
-.box {
-  width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--muted); flex-shrink: 0;
-  display: grid; place-items: center; transition: background .15s, border-color .15s;
-}
-.checks input:checked + .box { background: var(--accent); border-color: var(--accent); }
-.checks input:checked + .box::after {
-  content: ""; width: 8px; height: 14px; border: solid var(--on-accent); border-width: 0 3px 3px 0;
-  transform: translateY(-2px) rotate(45deg);
-}
-.checks input:checked ~ span:last-child { color: var(--muted); }
-.week, .dates { list-style: none; padding: 0; margin: 0; }
-.week li, .dates li { display: flex; justify-content: space-between; gap: 16px; margin: 0 0 8px; }
-.week li span:last-child { color: var(--muted); white-space: nowrap; }
-.dates li { display: block; }
-.stand { margin-top: 48px; font-size: 13px; }
-
-/* Pages */
-article table { border-collapse: collapse; font-size: 15px; min-width: 100%; }
-article th, article td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
-article th { font-weight: 600; }
-.tbl { overflow-x: auto; margin: 0 0 16px; -webkit-overflow-scrolling: touch; }
-.tbl table { min-width: 520px; }
-li.task { list-style: none; position: relative; }
-li.task::before {
-  content: ""; position: absolute; left: -24px; top: 4px; width: 14px; height: 14px;
-  border: 2px solid var(--muted); border-radius: 50%;
-}
-li.task.done { color: var(--muted); text-decoration: line-through; }
-li.task.done::before { background: var(--accent); border-color: var(--accent); }
-code { font-size: 15px; }
-
-/* Tab bar */
-nav.tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg);
-  border-top: 1px solid var(--line);
-  padding: 6px calc(env(safe-area-inset-right) + 8px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 8px);
-  display: flex; justify-content: space-around;
-}
-nav.tabs a {
-  flex: 1; text-align: center; text-decoration: none; color: var(--muted);
-  font-size: 13px; font-weight: 500; padding: 10px 2px;
-}
-nav.tabs a[aria-current=page] { color: var(--accent); font-weight: 700; }
-[hidden] { display: none !important; }
-</style>
+<script>
+(function () {
+  try {
+    var raw = localStorage.getItem("glow:theme");
+    var mode = raw ? JSON.parse(raw) : "system";
+    var root = document.documentElement;
+    var dark = mode === "dark" || (mode !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    if (mode === "light" || mode === "dark") root.setAttribute("data-theme", mode);
+    else root.removeAttribute("data-theme");
+    var meta = document.getElementById("meta-theme");
+    if (meta) meta.setAttribute("content", dark ? "#11100F" : "#F5F2EC");
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <main id="view"></main>
-<nav class="tabs" id="tabs" hidden></nav>
+<nav class="dock" id="tabs" hidden aria-label="Navigation"></nav>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="app.js"></script>
 </body>
 </html>
