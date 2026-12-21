@@ -1,12 +1,25 @@
 // Offline encrypted PWA client. Contains no personal data or domain terms.
 const ITERATIONS = 600000;
-const WD = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const WD = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"]; // internal weekday keys
+const WD_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const view = document.getElementById("view");
 const tabs = document.getElementById("tabs");
 const toastEl = document.getElementById("toast");
 
 let data = null;
 let extra = null; // optional second file, built on the laptop only
+let lang = localStorage.getItem("glow:lang") === '"en"' ? "en" : "de";
+const LOC = () => (lang === "en" ? "en-US" : "de-DE");
+document.documentElement.lang = lang;
+// Shown before anything is decrypted.
+const T0 = {
+  de: { pw: "Passwort", title: "Anmelden", sub: "Lokal entschlüsselt, offline verfügbar", open: "Öffnen",
+        busy: "Entsperre …", wrong: "Passwort falsch oder keine Daten geladen.", again: "Bitte Passwort neu eingeben.",
+        light: "Hell", dark: "Dunkel" },
+  en: { pw: "Password", title: "Sign in", sub: "Decrypted locally, works offline", open: "Open",
+        busy: "Unlocking …", wrong: "Wrong password or no data loaded.", again: "Please enter your password again.",
+        light: "Light", dark: "Dark" },
+}[lang];
 let selectedIso = null;
 let periodMode = null; // "am" | "pm"
 let minimalMode = false;
@@ -171,16 +184,58 @@ async function decrypt(pw, file = "data.bin") {
 
 async function loadAll(pw) {
   data = await decrypt(pw);
-  const fresh = await decrypt(pw, "extra.bin").catch(() => null);
+  if (lang === "en") applyEnglish();
+  const both = await decrypt(pw, "extra.bin").catch(() => null);
+  const fresh = both?.de ? both[lang] || both.de : both;
   // The file only carries the last weeks; the phone keeps everything it has seen.
-  const kept = store.get("glow:extra", { auto: {}, notes: {} });
+  const keyName = lang === "en" ? "glow:extra:en" : "glow:extra";
+  const kept = store.get(keyName, { auto: {}, notes: {} });
   if (fresh) {
     kept.auto = { ...kept.auto, ...fresh.auto };
     kept.notes = { ...kept.notes, ...fresh.notes };
-    store.set("glow:extra", kept);
+    store.set(keyName, kept);
   }
   extra = fresh ? { ...fresh, auto: kept.auto, notes: kept.notes } : null;
 }
+
+// ---------- Language ----------
+// Keys that drive logic (weekdays, phases, tones) stay untouched.
+const KEEP = new Set(["id", "url", "bis", "ab", "tage", "tone", "nur", "plan", "abend_plan", "phasen_wirkstoff", "stufen", "samstag", "sync", "en"]);
+
+function merge(a, b) {
+  if (Array.isArray(b) || typeof b !== "object" || b === null) return b;
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) out[k] = merge(a?.[k], v);
+  return out;
+}
+
+// Translate a display string; composed strings fall back to word replacements.
+function tr(s) {
+  if (lang !== "en" || typeof s !== "string") return s;
+  const t = data.i18n || {};
+  if (t[s]) return t[s];
+  let out = s;
+  for (const [de, en] of Object.entries(t._words || {}).sort((x, y) => y[0].length - x[0].length)) out = out.split(de).join(en);
+  return out;
+}
+
+function applyEnglish() {
+  data.de = JSON.parse(JSON.stringify(data)); // the weekly note to the brain stays German
+  data.ui = merge(data.ui, data.ui_en || {});
+  const walk = (n) => {
+    if (Array.isArray(n)) return n.map(walk);
+    if (n && typeof n === "object") {
+      for (const [k, v] of Object.entries(n)) if (!KEEP.has(k)) n[k] = walk(v);
+      return n;
+    }
+    return typeof n === "string" && data.i18n?.[n] ? data.i18n[n] : n;
+  };
+  for (const k of ["glow", "health", "garderobe", "heute"]) data[k] = walk(data[k]);
+  for (const c of data.heute.checks) Object.assign(c, c.en || {});
+}
+
+const dayName = (wd) => (lang === "en" ? WD_EN[WD.indexOf(wd)] || wd : wd);
+
 
 function showUnlock(msg) {
   tabs.hidden = true;
@@ -188,7 +243,7 @@ function showUnlock(msg) {
     class: "unlock-input",
     type: "password",
     autocomplete: "current-password",
-    placeholder: "Passwort",
+    placeholder: T0.pw,
   });
   const err = el("p", { class: "muted small", style: "text-align:center" }, msg || "");
   const form = el(
@@ -197,7 +252,7 @@ function showUnlock(msg) {
       class: "unlock-wrap",
       onsubmit: async (e) => {
         e.preventDefault();
-        err.textContent = "Entsperre …";
+        err.textContent = T0.busy;
         try {
           store.del("glow:keys");
           const pw = input.value.trim();
@@ -205,7 +260,7 @@ function showUnlock(msg) {
           store.set("glow:pw", pw);
           start();
         } catch {
-          err.textContent = "Passwort falsch oder keine Daten geladen.";
+          err.textContent = T0.wrong;
         }
       },
     },
@@ -216,11 +271,11 @@ function showUnlock(msg) {
         "div",
         { class: "unlock-head" },
         el("div", { class: "unlock-mark" }, el("span", { class: "unlock-dot" })),
-        el("h1", {}, "Anmelden"),
-        el("p", { class: "muted small" }, "Lokal entschlüsselt, offline verfügbar")
+        el("h1", {}, T0.title),
+        el("p", { class: "muted small" }, T0.sub)
       ),
       input,
-      el("button", { class: "btn-primary", type: "submit" }, "Öffnen"),
+      el("button", { class: "btn-primary", type: "submit" }, T0.open),
       err
     )
   );
@@ -243,7 +298,7 @@ function eveningSummary(h, d) {
   if (!phase.maske) s = s.replace(/\s*\+?\s*Maske/i, "");
   s = s.replace(/\s*\+\s*$/, "").trim();
   if (!s) return { label: data.ui.today.rest, caution: phase.hinweis || data.ui.today.cautionRest, isRest: true };
-  const label = s[0].toUpperCase() + s.slice(1);
+  const label = tr(s[0].toUpperCase() + s.slice(1));
   let caution = phase.hinweis || "";
   if (/lotion/i.test(label)) caution = data.ui.today.cautionLotion;
   else if (/maske/i.test(label)) caution = data.ui.today.cautionMask;
@@ -317,6 +372,19 @@ function scheduledOn(c, d) {
 }
 
 // Staged goal time (e.g. bedtime moving earlier step by step); after midnight counts as late.
+// "0:30" -> "12:30 am" in English, unchanged in German.
+function clock(hhmm) {
+  if (lang !== "en") return hhmm;
+  const [h, m] = hhmm.split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+}
+
+// "21.12.2026, 17:05" -> localized.
+function standText(s) {
+  const m = /^(\d{2})\.(\d{2})\.(\d{4}), (\d{1,2}:\d{2})$/.exec(s || "");
+  return m && lang === "en" ? `${m[2]}/${m[1]}/${m[3]}, ${clock(m[4])}` : s;
+}
+
 function bedTarget(c, d) {
   const mins = (t) => {
     const [h, m] = t.split(":").map(Number);
@@ -369,7 +437,7 @@ function points(all = allChecks(), days = null) {
   return n;
 }
 
-const euro = (v) => v.toLocaleString("de-DE", { style: "currency", currency: "EUR" });
+const euro = (v, loc = LOC()) => v.toLocaleString(loc, { style: "currency", currency: "EUR" });
 
 // Badges: ticks per habit reaching 5, 10, 25 ... (from the habits page).
 function badges(all = allChecks()) {
@@ -531,7 +599,7 @@ function themeButton() {
     {
       type: "button",
       class: "icon-btn",
-      "aria-label": dark ? "Hell" : "Dunkel",
+      "aria-label": dark ? T0.light : T0.dark,
       onclick: toggleThemeQuick,
     },
     svg(dark ? ICONS.sun : ICONS.moon)
@@ -555,10 +623,10 @@ function renderToday() {
     ? u.titleToday
     : selectedIso === yIso
       ? u.titleYesterday
-      : d.toLocaleDateString("de-DE", { weekday: "long" });
+      : d.toLocaleDateString(LOC(), { weekday: "long" });
   const dateNote = extra?.notes?.[selectedIso];
   const dateLabel =
-    d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + (dateNote ? ", " + dateNote : "");
+    d.toLocaleDateString(LOC(), { weekday: "long", day: "numeric", month: "long" }) + (dateNote ? ", " + dateNote : "");
 
   const header = el(
     "header",
@@ -631,7 +699,7 @@ function renderToday() {
             renderToday();
           },
         },
-        el("span", { class: "wd" }, WD[wdDate.getDay()]),
+        el("span", { class: "wd" }, dayName(WD[wdDate.getDay()])),
         el("span", { class: "dn" }, String(wdDate.getDate())),
         el("span", { class: "dot" })
       );
@@ -756,11 +824,11 @@ function renderToday() {
     if (note) return { text: note };
     const own = extra?.subs?.[c.id];
     if (c.pro_woche) {
-      const plan = c.plan?.length ? u.weekPlan.replace("{plan}", c.plan.join(", ")) : "";
+      const plan = c.plan?.length ? u.weekPlan.replace("{plan}", c.plan.map(dayName).join(", ")) : "";
       const progress = u.weekProgress.replace("{n}", weekCount(c, d, allChecksNow)).replace("{t}", c.pro_woche);
       return { text: progress + plan + (own ? ", " + own : "") };
     }
-    if (c.stufen) return { text: u.bedTarget.replace("{zeit}", bedTarget(c, d)) + c.sub };
+    if (c.stufen) return { text: u.bedTarget.replace("{zeit}", clock(bedTarget(c, d))) + c.sub };
     return { text: own || c.sub };
   };
 
@@ -881,9 +949,9 @@ function renderPlan() {
           return el(
             "div",
             { class: `plan-row${wd === todayWd ? " is-today" : ""}` },
-            el("span", { class: "plan-day" }, wd),
-            el("span", { class: "plan-val" }, shown),
-            note ? el("span", { class: "plan-note" }, note) : null
+            el("span", { class: "plan-day" }, dayName(wd)),
+            el("span", { class: "plan-val" }, tr(shown)),
+            note ? el("span", { class: "plan-note" }, tr(note)) : null
           );
         })
       )
@@ -1254,8 +1322,9 @@ function renderHealth() {
 
 // ---------- View: History (Verlauf) ----------
 function buildWeekMarkdown() {
-  const u = data.ui.history;
-  const h = data.heute;
+  const de = data.de || data;
+  const u = de.ui.history;
+  const h = de.heute;
   const checksAll = allChecks();
   const allSkin = store.get("glow:skin", {});
   const todayDate = new Date();
@@ -1275,12 +1344,12 @@ function buildWeekMarkdown() {
     const v = allSkin[iso(d)];
     if (v) skinCounts[v] = (skinCounts[v] || 0) + 1;
   }
-  const skinParts = data.ui.today.skinOptions
+  const skinParts = de.ui.today.skinOptions
     .filter((o) => skinCounts[o.id])
     .map((o) => `${o.label} ${skinCounts[o.id]}×`);
   if (skinParts.length) lines.push(`- ${u.skinRowLabel}: ${skinParts.join(", ")}`);
   const rate = h.topf?.rate || 0;
-  if (rate) lines.push(`- ${u.exportPot}: ${euro(points(checksAll, days.map(iso)) * rate)}`);
+  if (rate) lines.push(`- ${u.exportPot}: ${euro(points(checksAll, days.map(iso)) * rate, "de-DE")}`);
   return lines.join("\n");
 }
 
@@ -1307,8 +1376,8 @@ function isoWeek(d) {
 }
 
 function brainNote() {
-  const u = data.ui.history;
-  const items = checkableItems(data);
+  const u = (data.de || data).ui.history;
+  const items = checkableItems(data.de || data);
   const todo = store.get("glow:todo", {});
   const done = Object.entries(todo)
     .filter(([id, v]) => v && items[id] && !items[id].defaultDone)
@@ -1580,13 +1649,31 @@ function renderHistory() {
         applyTheme(mode);
         renderHistory();
       })
+    ),
+    el("div", { class: "section-head" }, el("h2", {}, u.languageTitle)),
+    el(
+      "div",
+      { class: "card" },
+      segmentedControl(
+        [
+          { id: "de", label: "Deutsch" },
+          { id: "en", label: "English (US)" },
+        ],
+        lang,
+        "seg-2 seg-on-card",
+        (id) => {
+          if (id === lang) return;
+          store.set("glow:lang", id);
+          location.reload();
+        }
+      )
     )
   );
 
   const footer = el(
     "div",
     { class: "stand-row" },
-    el("span", { class: "tiny muted" }, u.standPrefix + data.stand),
+    el("span", { class: "tiny muted" }, u.standPrefix + standText(data.stand)),
     el(
       "button",
       {
@@ -1677,6 +1764,6 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
     await loadAll(pw);
     start();
   } catch {
-    showUnlock("Bitte Passwort neu eingeben.");
+    showUnlock(T0.again);
   }
 })();
