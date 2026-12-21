@@ -330,7 +330,7 @@ function weekCount(c, d, all = allChecks()) {
 }
 
 // ---------- Rewards ----------
-// 1 point per tick; +2 for coming back right after a miss (StepUp megastudy, Milkman et al. 2021).
+// 1 point per tick; +2 for coming back right after a miss (comebacks matter more than streaks).
 function isComeback(c, d, all) {
   if (!all[iso(d)]?.[c.id]) return false;
   if (c.pro_woche) {
@@ -439,22 +439,20 @@ function segmentedControl(options, activeId, cls, onSelect) {
   );
 }
 
-function extraCards(place, show = () => true) {
+function kvList(rows) {
+  return el(
+    "ul",
+    { class: "kv-list" },
+    rows.map((r) => el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, r.title), el("span", { class: "kv-value" }, r.text)))
+  );
+}
+
+// folded: reference cards collapse so the tab shows what to do first.
+function extraCards(place, show = () => true, folded = false) {
   return (extra?.cards || [])
     .filter((c) => c.place === place && show(c))
     .map((c) =>
-      el(
-        "section",
-        { class: "card-pad" },
-        el("h2", {}, c.title),
-        el(
-          "ul",
-          { class: "kv-list" },
-          c.rows.map((r) =>
-            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, r.title), el("span", { class: "kv-value" }, r.text))
-          )
-        )
-      )
+      folded ? makeFold(c.title, "", "", [kvList(c.rows)]) : el("section", { class: "card-pad" }, el("h2", {}, c.title), kvList(c.rows))
     );
 }
 
@@ -1093,33 +1091,14 @@ function renderHealth() {
   const nodes = [header, seg];
 
   if (healthTab === "protocol") {
-    nodes.push(
-      el(
-        "section",
-        { class: "card-pad" },
-        el("h2", {}, u.protocolTitle),
-        el(
-          "ul",
-          { class: "kv-list" },
-          x.protokoll.map((p) =>
-            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, p.label), el("span", { class: "kv-value" }, p.text))
-          )
-        )
-      ),
-      el(
-        "section",
-        { class: "card-pad" },
-        el("h2", {}, u.hierarchyTitle),
-        el(
-          "ul",
-          { class: "simple-list" },
-          x.hierarchie.map((line) => el("li", {}, line))
-        )
-      )
-    );
     const steps = todoCard(u.stepsTitle, x.schritte);
     if (steps) nodes.push(steps);
-    nodes.push(...extraCards("protocol"));
+    // The levers already are daily checks on "Heute"; here they are background.
+    nodes.push(
+      makeFold(u.protocolTitle, "", "", [kvList(x.protokoll.map((p) => ({ title: p.label, text: p.text })))]),
+      makeFold(u.hierarchyTitle, "", "", [el("ul", { class: "simple-list" }, x.hierarchie.map((line) => el("li", {}, line)))])
+    );
+    nodes.push(...extraCards("protocol", undefined, true));
   } else if (healthTab === "lab") {
     nodes.push(...extraCards("lab"));
     const lab = todoCard(u.labTitle, x.labor);
@@ -1127,50 +1106,33 @@ function renderHealth() {
     if (x.blut_hinweis) nodes.push(el("p", { class: "tiny muted", style: "padding:0 6px" }, x.blut_hinweis));
 
     nodes.push(
-      el(
-        "section",
-        { class: "section-stack" },
-        el("div", { class: "section-head" }, el("h2", {}, u.tagsTitle)),
+      makeFold(u.tagsTitle, "", "", [
         el(
           "div",
-          { class: "card" },
-          el(
-            "div",
-            { class: "tag-grid" },
-            x.tracker_tags.map((t) =>
-              el("div", { class: "tag-row" }, el("span", { class: "tag-name" }, t.tag), el("span", { class: "tag-desc" }, t.desc))
-            )
-          ),
-          x.vo2_hinweis
-            ? el("div", { class: "inset" }, el("span", { class: "kv-label" }, u.vo2Title), el("span", { class: "small ink2" }, x.vo2_hinweis))
-            : null
-        )
-      )
-    );
-
-    nodes.push(
-      el(
-        "section",
-        { class: "section-stack" },
-        el("div", { class: "section-head" }, el("h2", {}, u.measureTitle)),
+          { class: "tag-grid" },
+          x.tracker_tags.map((t) =>
+            el("div", { class: "tag-row" }, el("span", { class: "tag-name" }, t.tag), el("span", { class: "tag-desc" }, t.desc))
+          )
+        ),
+        x.vo2_hinweis
+          ? el("div", { class: "inset" }, el("span", { class: "kv-label" }, u.vo2Title), el("span", { class: "small ink2" }, x.vo2_hinweis))
+          : null,
+      ]),
+      makeFold(u.measureTitle, "", "", [
         el(
-          "div",
-          { class: "card-pad" },
-          el(
-            "ul",
-            { class: "kv-list" },
-            x.mess_system.map((m) =>
-              el(
-                "li",
-                { class: "kv-item" },
-                el("span", { class: "kv-label" }, m.bereich),
-                el("span", { class: "kv-value" }, m.messgroesse),
-                el("span", { class: "tiny muted" }, [m.werkzeug, m.rhythmus, m.ziel].filter(Boolean).join(", "))
-              )
+          "ul",
+          { class: "kv-list" },
+          x.mess_system.map((m) =>
+            el(
+              "li",
+              { class: "kv-item" },
+              el("span", { class: "kv-label" }, m.bereich),
+              el("span", { class: "kv-value" }, m.messgroesse),
+              el("span", { class: "tiny muted" }, [m.werkzeug, m.rhythmus, m.ziel].filter(Boolean).join(", "))
             )
           )
-        )
-      )
+        ),
+      ])
     );
   } else {
     nodes.push(el("div", { class: "section-head" }, el("h2", {}, u.evidenceTitle)));
