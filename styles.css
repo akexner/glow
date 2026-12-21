@@ -1109,3 +1109,24 @@ nav.dock a:active {
 .reward-text {
   font-weight: 600;
 }
+
+.reward-sum {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Badges (earned milestones) */
+.badge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.badge-chip {
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 999px;
+}

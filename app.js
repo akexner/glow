@@ -331,7 +331,7 @@ function weekCount(c, d, all = allChecks()) {
 
 // ---------- Rewards ----------
 // 1 point per tick; +2 for coming back right after a miss (comebacks matter more than streaks).
-function isComeback(c, d, all) {
+function isComeback(c, d, all, own = null) {
   if (!all[iso(d)]?.[c.id]) return false;
   if (c.pro_woche) {
     const gap = Math.ceil(7 / c.pro_woche) + 1;
@@ -341,48 +341,75 @@ function isComeback(c, d, all) {
   }
   let p = shift(d, -1);
   for (let i = 0; i < 7 && !scheduledOn(c, p); i++) p = shift(p, -1);
-  const prev = all[iso(p)];
-  return !!prev && Object.values(prev).some(Boolean) && !prev[c.id];
+  // A real miss: measured as missed, or the app was used that day without this tick.
+  const prev = all[iso(p)] || {};
+  const ownPrev = (own || store.get("glow:checks", {}))[iso(p)] || {};
+  return prev[c.id] === false || (Object.values(ownPrev).some(Boolean) && !prev[c.id]);
 }
 
-function points(all = allChecks()) {
+function points(all = allChecks(), days = null) {
+  const own = store.get("glow:checks", {});
   let n = 0;
   for (const [k, rec] of Object.entries(all)) {
-    for (const c of data.heute.checks) if (rec[c.id]) n += 1 + (isComeback(c, fromIso(k), all) ? 2 : 0);
+    if (days && !days.includes(k)) continue;
+    for (const c of data.heute.checks) if (rec[c.id]) n += 1 + (isComeback(c, fromIso(k), all, own) ? 2 : 0);
   }
   return n;
 }
 
-function cheer(c, dIso) {
-  const u = data.ui.today;
-  toast(isComeback(c, fromIso(dIso), allChecks()) ? u.comeback : u.cheers[Math.floor(Math.random() * u.cheers.length)]);
+const euro = (v) => v.toLocaleString("de-DE", { style: "currency", currency: "EUR" });
+
+// Badges: ticks per habit reaching 5, 10, 25 ... (from the habits page).
+function badges(all = allChecks()) {
+  const steps = data.heute.abzeichen || [];
+  const u = data.ui.history;
+  const earned = [];
+  let next = null;
+  for (const c of data.heute.checks) {
+    const n = Object.values(all).filter((rec) => rec[c.id]).length;
+    for (const b of steps) {
+      const label = u.badgeLabel.replace("{n}", b).replace("{label}", c.label);
+      if (n >= b) earned.push(label);
+      else if (!next || b - n < next.rest) next = { label, rest: b - n };
+    }
+  }
+  return { earned, next };
 }
 
-// Progress toward the next self-chosen reward (goal gradient: the closer, the stronger the pull).
-function rewardCard() {
+function cheer(c, dIso) {
   const u = data.ui.today;
-  const list = data.heute.belohnungen || [];
-  if (!list.length) return null;
-  const total = points();
-  const redeemed = store.get("glow:rewards", []);
-  const next = list.find((r) => !redeemed.includes(r.punkte));
-  const head = el(
-    "div",
-    { class: "reward-head" },
-    el("h2", {}, u.rewardTitle),
-    el("span", { class: "small muted" }, u.rewardPoints.replace("{n}", total))
-  );
-  if (!next) return el("section", { class: "card-pad" }, head, el("p", { class: "small muted" }, u.rewardAll));
-  const from = Math.max(0, ...list.filter((r) => r.punkte < next.punkte).map((r) => r.punkte));
-  const ready = total >= next.punkte;
-  const pct = Math.max(0, Math.min(100, Math.round(((total - from) / (next.punkte - from)) * 100)));
+  const all = allChecks();
+  const rate = data.heute.topf?.rate || 0;
+  const back = isComeback(c, fromIso(dIso), all);
+  const msg = back ? u.comeback : u.cheers[Math.floor(Math.random() * u.cheers.length)];
+  const before = badges({ ...all, [dIso]: { ...all[dIso], [c.id]: false } }).earned;
+  const fresh = badges(all).earned.find((b) => !before.includes(b));
+  toast(fresh ? u.badgeNew.replace("{b}", fresh) : msg.replace("{e}", euro((back ? 3 : 1) * rate)));
+}
+
+// Wish pot: points turn into money set aside; the next wish shows how close it is (goal gradient).
+function potCard() {
+  const u = data.ui.today;
+  const pot = data.heute.topf;
+  if (!pot?.rate) return null;
+  const all = allChecks();
+  const week = weekDaysOf(new Date()).map(iso);
+  const spent = store.get("glow:spent", []);
+  const balance = points(all) * pot.rate - spent.reduce((a, x) => a + x.euro, 0);
+  const next = (pot.wuensche || []).find((w) => !spent.some((x) => x.text === w.text));
+  const head = el("div", { class: "reward-head" }, el("h2", {}, u.potTitle), el("span", { class: "reward-sum" }, euro(balance)));
+  const weekLine = el("p", { class: "small muted" }, u.potWeek.replace("{e}", euro(points(all, week) * pot.rate)));
+  if (!next) return el("section", { class: "card-pad" }, head, weekLine, el("p", { class: "small muted" }, u.potNoWish));
+  const ready = balance >= next.euro;
+  const pct = Math.max(0, Math.min(100, Math.round((balance / next.euro) * 100)));
   return el(
     "section",
     { class: "card-pad" },
     head,
-    el("p", { class: "reward-text" }, next.text),
+    el("p", { class: ready ? "small tone-ok" : "small muted" }, ready ? u.potReady : u.potNext.replace("{e}", euro(next.euro - balance))),
+    el("p", { class: "reward-text" }, `${next.text} (${euro(next.euro)})`),
     el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${pct}%` })),
-    el("p", { class: ready ? "small tone-ok" : "small muted" }, ready ? u.rewardReady : u.rewardNext.replace("{n}", next.punkte - total)),
+    weekLine,
     ready
       ? el(
           "button",
@@ -390,11 +417,11 @@ function rewardCard() {
             type: "button",
             class: "btn-primary",
             onclick: () => {
-              store.set("glow:rewards", [...redeemed, next.punkte]);
+              store.set("glow:spent", [...spent, { euro: next.euro, text: next.text, date: todayIso() }]);
               renderToday();
             },
           },
-          u.rewardRedeem
+          u.potBought
         )
       : null
   );
@@ -792,7 +819,7 @@ function renderToday() {
   // Extra cards for a habit not yet ticked that day (e.g. what to lift), planned or not.
   const todayCards = !isToday ? [] : extraCards("today", (c) => !c.when || !dayChecks[c.when]);
 
-  const reward = isToday ? rewardCard() : null;
+  const reward = isToday ? potCard() : null;
 
   view.replaceChildren(header, strip, ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection);
 }
@@ -1239,6 +1266,8 @@ function buildWeekMarkdown() {
     .filter((o) => skinCounts[o.id])
     .map((o) => `${o.label} ${skinCounts[o.id]}×`);
   if (skinParts.length) lines.push(`- ${u.skinRowLabel}: ${skinParts.join(", ")}`);
+  const rate = h.topf?.rate || 0;
+  if (rate) lines.push(`- ${u.exportPot}: ${euro(points(checksAll, days.map(iso)) * rate)}`);
   return lines.join("\n");
 }
 
@@ -1563,7 +1592,24 @@ function renderHistory() {
     )
   );
 
-  view.replaceChildren(header, kpis, matrixCard, exportCard, themeCard, footer);
+  const bd = badges(checksAll);
+  const badgeCard = (data.heute.abzeichen || []).length
+    ? el(
+        "section",
+        { class: "section-stack" },
+        el("div", { class: "section-head" }, el("h2", {}, u.badgesTitle)),
+        el(
+          "div",
+          { class: "card-pad" },
+          bd.earned.length
+            ? el("div", { class: "badge-list" }, bd.earned.map((b) => el("span", { class: "badge-chip" }, b)))
+            : el("p", { class: "small muted" }, u.badgesNone),
+          bd.next ? el("p", { class: "small muted" }, u.badgeNext.replace("{b}", bd.next.label).replace("{r}", bd.next.rest)) : null
+        )
+      )
+    : null;
+
+  view.replaceChildren(header, kpis, matrixCard, ...[badgeCard].filter(Boolean), exportCard, themeCard, footer);
 }
 
 // ---------- Routing & startup ----------
