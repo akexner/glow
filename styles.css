@@ -1130,3 +1130,9 @@ nav.dock a:active {
   padding: 6px 10px;
   border-radius: 999px;
 }
+
+/* Fresh start and paused habits: buttons sit under the habit name */
+.fresh-item .btn-row,
+.fresh-item > .btn-soft {
+  margin-top: 8px;
+}

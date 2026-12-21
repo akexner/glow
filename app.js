@@ -438,6 +438,16 @@ function points(all = allChecks(), days = null) {
 }
 
 const euro = (v, loc = LOC()) => v.toLocaleString(loc, { style: "currency", currency: "EUR" });
+// Shown reward: money in the local currency (USD in English) or, without saving, plain points.
+const rewardMode = () => store.get("glow:reward", "save");
+function money(v) {
+  const u = data.ui.today;
+  if (rewardMode() === "points") {
+    const n = Math.round(v / (data.heute.topf?.rate || 1));
+    return n === 1 ? u.pointUnit : u.pointsUnit.replace("{n}", n.toLocaleString(LOC()));
+  }
+  return v.toLocaleString(LOC(), { style: "currency", currency: lang === "en" ? "USD" : "EUR" });
+}
 
 // Badges: ticks per habit reaching 5, 10, 25 ... (from the habits page).
 function badges(all = allChecks()) {
@@ -464,7 +474,7 @@ function cheer(c, dIso) {
   const msg = back ? u.comeback : u.cheers[Math.floor(Math.random() * u.cheers.length)];
   const before = badges({ ...all, [dIso]: { ...all[dIso], [c.id]: false } }).earned;
   const fresh = badges(all).earned.find((b) => !before.includes(b));
-  toast(fresh ? u.badgeNew.replace("{b}", fresh) : msg.replace("{e}", euro((back ? 3 : 1) * rate)));
+  toast(fresh ? u.badgeNew.replace("{b}", fresh) : msg.replace("{e}", money((back ? 3 : 1) * rate)));
 }
 
 // Wish pot: points turn into money set aside; the next wish shows how close it is (goal gradient).
@@ -477,8 +487,9 @@ function potCard() {
   const spent = store.get("glow:spent", []);
   const balance = points(all) * pot.rate - spent.reduce((a, x) => a + x.euro, 0);
   const next = (pot.wuensche || []).find((w) => !spent.some((x) => x.text === w.text));
-  const head = el("div", { class: "reward-head" }, el("h2", {}, u.potTitle), el("span", { class: "reward-sum" }, euro(balance)));
-  const weekLine = el("p", { class: "small muted" }, u.potWeek.replace("{e}", euro(points(all, week) * pot.rate)));
+  const head = el("div", { class: "reward-head" }, el("h2", {}, u.potTitle), el("span", { class: "reward-sum" }, money(balance)));
+  const weekText = rewardMode() === "points" ? u.potWeekPoints : u.potWeek;
+  const weekLine = el("p", { class: "small muted" }, weekText.replace("{e}", money(points(all, week) * pot.rate)));
   if (!next) return el("section", { class: "card-pad" }, head, weekLine, el("p", { class: "small muted" }, u.potNoWish));
   const ready = balance >= next.euro;
   const pct = Math.max(0, Math.min(100, Math.round((balance / next.euro) * 100)));
@@ -486,8 +497,8 @@ function potCard() {
     "section",
     { class: "card-pad" },
     head,
-    el("p", { class: ready ? "small tone-ok" : "small muted" }, ready ? u.potReady : u.potNext.replace("{e}", euro(next.euro - balance))),
-    el("p", { class: "reward-text" }, `${next.text} (${euro(next.euro)})`),
+    el("p", { class: ready ? "small tone-ok" : "small muted" }, ready ? u.potReady : u.potNext.replace("{e}", money(next.euro - balance))),
+    el("p", { class: "reward-text" }, `${next.text} (${money(next.euro)})`),
     el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${pct}%` })),
     weekLine,
     ready
@@ -603,6 +614,73 @@ function themeButton() {
       onclick: toggleThemeQuick,
     },
     svg(dark ? ICONS.sun : ICONS.moon)
+  );
+}
+
+// ---------- Fresh start ----------
+// On a landmark (Monday, 1st of a month) or after a break, habits that went quiet get a clean
+// restart: "Today" or "Pause" (fresh-start effect).
+const pausedIds = () => store.get("glow:paused", []);
+
+function quietHabits(d) {
+  const tIso = iso(d);
+  const own = store.get("glow:checks", {});
+  const lastUse = Object.keys(own).filter((k) => k < tIso && Object.values(own[k]).some(Boolean)).sort().pop();
+  const afterBreak = lastUse && (d - fromIso(lastUse)) / 864e5 >= 4;
+  if (!(d.getDay() === 1 || d.getDate() === 1 || afterBreak)) return [];
+  const all = allChecks();
+  const skip = [...pausedIds(), ...(store.get("glow:fresh", {})[tIso] || [])];
+  return data.heute.checks
+    .filter((c) => c.id !== "morgen" && c.id !== "abend" && !skip.includes(c.id))
+    .filter((c) => ![...Array(8)].some((_, i) => all[iso(shift(d, -i))]?.[c.id]))
+    .map((c) => ({ c, last: Object.keys(all).filter((k) => k < tIso && all[k]?.[c.id]).sort().pop() }))
+    .filter((x) => x.last); // went quiet, not never started
+}
+
+function freshCard(d) {
+  const u = data.ui.today;
+  const list = quietHabits(d);
+  if (!list.length) return null;
+  const tIso = iso(d);
+  const later = (id) => {
+    const all = store.get("glow:fresh", {});
+    store.set("glow:fresh", { [tIso]: [...(all[tIso] || []), id] });
+    renderToday();
+  };
+  return el(
+    "section",
+    { class: "card-pad" },
+    el("h2", {}, u.freshTitle),
+    el("p", { class: "small muted" }, u.freshSub),
+    el(
+      "ul",
+      { class: "kv-list" },
+      list.map(({ c, last }) =>
+        el(
+          "li",
+          { class: "kv-item fresh-item" },
+          el("span", { class: "kv-label" }, c.label),
+          el("span", { class: "kv-value" }, u.freshLast.replace("{d}", fromIso(last).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" }))),
+          el(
+            "div",
+            { class: "btn-row" },
+            el("button", { type: "button", class: "btn-accent", onclick: () => later(c.id) }, u.freshGo),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn-soft",
+                onclick: () => {
+                  store.set("glow:paused", [...pausedIds(), c.id]);
+                  renderToday();
+                },
+              },
+              u.freshPause
+            )
+          )
+        )
+      )
+    )
   );
 }
 
@@ -805,7 +883,7 @@ function renderToday() {
   // Daily habits card (scheduled vs bonus)
   const dayChecks = getChecks(selectedIso);
   const allChecksNow = allChecks();
-  const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend");
+  const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend" && !pausedIds().includes(c.id));
   // A weekly goal stays scheduled until it is reached; after that it is a bonus.
   const weeklyOpen = (c) => weekCount(c, d, allChecksNow) - (dayChecks[c.id] ? 1 : 0) < c.pro_woche;
   const isScheduled = (c) => (c.pro_woche ? weeklyOpen(c) : scheduledOn(c, d));
@@ -901,8 +979,9 @@ function renderToday() {
   const todayCards = !isToday ? [] : extraCards("today", (c) => !c.when || !dayChecks[c.when]);
 
   const reward = isToday ? potCard() : null;
+  const fresh = isToday ? freshCard(d) : null;
 
-  view.replaceChildren(header, strip, ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection);
+  view.replaceChildren(header, strip, ...[fresh].filter(Boolean), ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection);
 }
 
 // ---------- View: Glow-up (Plan / Regal & Termine / Garderobe) ----------
@@ -1667,7 +1746,50 @@ function renderHistory() {
           location.reload();
         }
       )
-    )
+    ),
+    data.heute.topf?.rate ? el("div", { class: "section-head" }, el("h2", {}, u.rewardTitle)) : null,
+    data.heute.topf?.rate
+      ? el(
+          "div",
+          { class: "card" },
+          segmentedControl(u.rewardOptions, rewardMode(), "seg-2 seg-on-card", (id) => {
+            store.set("glow:reward", id);
+            renderHistory();
+          })
+        )
+      : null,
+    pausedIds().length ? el("div", { class: "section-head" }, el("h2", {}, u.pausedTitle)) : null,
+    pausedIds().length
+      ? el(
+          "section",
+          { class: "card-pad" },
+          el(
+            "ul",
+            { class: "kv-list" },
+            data.heute.checks
+              .filter((c) => pausedIds().includes(c.id))
+              .map((c) =>
+                el(
+                  "li",
+                  { class: "kv-item fresh-item" },
+                  el("span", { class: "kv-label" }, c.label),
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn-soft",
+                      onclick: () => {
+                        store.set("glow:paused", pausedIds().filter((x) => x !== c.id));
+                        renderHistory();
+                      },
+                    },
+                    u.resume
+                  )
+                )
+              )
+          )
+        )
+      : null
   );
 
   const footer = el(
