@@ -980,8 +980,9 @@ details.fold[open] .fold-chevron {
   background: var(--surface-2);
 }
 
+/* Done reads as success (green); berry stays reserved for "irritated" skin. */
 .m-cell.is-done {
-  background: var(--accent);
+  background: var(--ok);
 }
 
 .m-cell.is-off {
@@ -1095,4 +1096,16 @@ nav.dock a:active {
 
 [hidden] {
   display: none !important;
+}
+
+/* Reward card */
+.reward-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reward-text {
+  font-weight: 600;
 }

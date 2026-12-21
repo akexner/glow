@@ -329,6 +329,77 @@ function weekCount(c, d, all = allChecks()) {
   return weekDaysOf(d).filter((x) => all[iso(x)]?.[c.id]).length;
 }
 
+// ---------- Rewards ----------
+// 1 point per tick; +2 for coming back right after a miss (StepUp megastudy, Milkman et al. 2021).
+function isComeback(c, d, all) {
+  if (!all[iso(d)]?.[c.id]) return false;
+  if (c.pro_woche) {
+    const gap = Math.ceil(7 / c.pro_woche) + 1;
+    const start = iso(shift(d, -gap));
+    if ([...Array(gap)].some((_, i) => all[iso(shift(d, -(i + 1)))]?.[c.id])) return false;
+    return Object.keys(all).some((k) => k < start && all[k]?.[c.id]); // returned, not just started
+  }
+  let p = shift(d, -1);
+  for (let i = 0; i < 7 && !scheduledOn(c, p); i++) p = shift(p, -1);
+  const prev = all[iso(p)];
+  return !!prev && Object.values(prev).some(Boolean) && !prev[c.id];
+}
+
+function points(all = allChecks()) {
+  let n = 0;
+  for (const [k, rec] of Object.entries(all)) {
+    for (const c of data.heute.checks) if (rec[c.id]) n += 1 + (isComeback(c, fromIso(k), all) ? 2 : 0);
+  }
+  return n;
+}
+
+function cheer(c, dIso) {
+  const u = data.ui.today;
+  toast(isComeback(c, fromIso(dIso), allChecks()) ? u.comeback : u.cheers[Math.floor(Math.random() * u.cheers.length)]);
+}
+
+// Progress toward the next self-chosen reward (goal gradient: the closer, the stronger the pull).
+function rewardCard() {
+  const u = data.ui.today;
+  const list = data.heute.belohnungen || [];
+  if (!list.length) return null;
+  const total = points();
+  const redeemed = store.get("glow:rewards", []);
+  const next = list.find((r) => !redeemed.includes(r.punkte));
+  const head = el(
+    "div",
+    { class: "reward-head" },
+    el("h2", {}, u.rewardTitle),
+    el("span", { class: "small muted" }, u.rewardPoints.replace("{n}", total))
+  );
+  if (!next) return el("section", { class: "card-pad" }, head, el("p", { class: "small muted" }, u.rewardAll));
+  const from = Math.max(0, ...list.filter((r) => r.punkte < next.punkte).map((r) => r.punkte));
+  const ready = total >= next.punkte;
+  const pct = Math.max(0, Math.min(100, Math.round(((total - from) / (next.punkte - from)) * 100)));
+  return el(
+    "section",
+    { class: "card-pad" },
+    head,
+    el("p", { class: "reward-text" }, next.text),
+    el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${pct}%` })),
+    el("p", { class: ready ? "small tone-ok" : "small muted" }, ready ? u.rewardReady : u.rewardNext.replace("{n}", next.punkte - total)),
+    ready
+      ? el(
+          "button",
+          {
+            type: "button",
+            class: "btn-primary",
+            onclick: () => {
+              store.set("glow:rewards", [...redeemed, next.punkte]);
+              renderToday();
+            },
+          },
+          u.rewardRedeem
+        )
+      : null
+  );
+}
+
 function checkRow({ title, sub, warn, done, disabled, onToggle }) {
   return el(
     "li",
@@ -616,7 +687,9 @@ function renderToday() {
             setStepState(selectedIso, periodMode, s.id, next);
             const updated = getStepState(selectedIso, periodMode);
             const allReq = steps.every((x) => x.optional || !!updated[x.id]);
+            const wasDone = !!getChecks(selectedIso)[habitKey];
             setCheck(selectedIso, habitKey, allReq);
+            if (allReq && !wasDone) cheer({ id: habitKey }, selectedIso);
             renderToday();
           },
         });
@@ -668,6 +741,7 @@ function renderToday() {
           disabled: isFuture,
           onToggle: () => {
             setCheck(selectedIso, c.id, !done);
+            if (!done) cheer(c, selectedIso);
             renderToday();
           },
         });
@@ -720,7 +794,9 @@ function renderToday() {
   // Extra cards for a habit not yet ticked that day (e.g. what to lift), planned or not.
   const todayCards = !isToday ? [] : extraCards("today", (c) => !c.when || !dayChecks[c.when]);
 
-  view.replaceChildren(header, strip, ampm, routineCard, checksSection, ...todayCards, skinSection);
+  const reward = isToday ? rewardCard() : null;
+
+  view.replaceChildren(header, strip, ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection);
 }
 
 // ---------- View: Glow-up (Plan / Regal & Termine / Garderobe) ----------
