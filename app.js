@@ -477,11 +477,46 @@ function cheer(c, dIso) {
   toast(fresh ? u.badgeNew.replace("{b}", fresh) : msg.replace("{e}", money((back ? 3 : 1) * rate)));
 }
 
+// Points only: every n points earn a joker that covers one missed day (like a streak freeze).
+function jokers() {
+  const every = data.heute.topf?.joker || 0;
+  const pts = points();
+  const used = store.get("glow:jokers", []);
+  return { every, pts, used, left: every ? Math.floor(pts / every) - used.length : 0 };
+}
+
+// Returns true if a joker covers this miss (uses one the first time it is needed).
+function jokerCovers(dayIso, id) {
+  if (rewardMode() !== "points") return false;
+  const j = jokers();
+  if (j.used.some((x) => x.day === dayIso && x.id === id)) return true;
+  if (j.left < 1) return false;
+  store.set("glow:jokers", [...j.used, { day: dayIso, id }]);
+  return true;
+}
+
+function jokerCard() {
+  const u = data.ui.today;
+  const j = jokers();
+  if (!j.every) return null;
+  const rest = j.every - (j.pts % j.every);
+  const pct = Math.round(((j.pts % j.every) / j.every) * 100);
+  return el(
+    "section",
+    { class: "card-pad" },
+    el("div", { class: "reward-head" }, el("h2", {}, u.jokerTitle), el("span", { class: "reward-sum" }, u.jokerHave.replace("{n}", Math.max(0, j.left)))),
+    el("p", { class: "small muted" }, u.jokerNext.replace("{p}", money(rest * data.heute.topf.rate))),
+    el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${pct}%` })),
+    el("p", { class: "small muted" }, u.jokerHow)
+  );
+}
+
 // Wish pot: points turn into money set aside; the next wish shows how close it is (goal gradient).
 function potCard() {
   const u = data.ui.today;
   const pot = data.heute.topf;
   if (!pot?.rate) return null;
+  if (rewardMode() === "points") return jokerCard();
   const all = allChecks();
   const week = weekDaysOf(new Date()).map(iso);
   const spent = store.get("glow:spent", []);
@@ -620,16 +655,22 @@ function themeButton() {
 // ---------- Fresh start ----------
 // On a landmark (Monday, 1st of a month) or after a break, habits that went quiet get a clean
 // restart: "Today" or "Pause" (fresh-start effect).
-const pausedIds = () => store.get("glow:paused", []);
+// Pausing skips a habit for today only; it is asked about again from tomorrow on.
+const pausedMap = () => {
+  const p = store.get("glow:paused", {});
+  return Array.isArray(p) ? {} : p;
+};
+const pausedIds = (dayIso = todayIso()) => Object.keys(pausedMap()).filter((id) => pausedMap()[id] === dayIso);
 
 function quietHabits(d) {
   const tIso = iso(d);
   const own = store.get("glow:checks", {});
   const lastUse = Object.keys(own).filter((k) => k < tIso && Object.values(own[k]).some(Boolean)).sort().pop();
   const afterBreak = lastUse && (d - fromIso(lastUse)) / 864e5 >= 4;
-  if (!(d.getDay() === 1 || d.getDate() === 1 || afterBreak)) return [];
+  const pausedBefore = Object.values(pausedMap()).some((day) => day < tIso);
+  if (!(d.getDay() === 1 || d.getDate() === 1 || afterBreak || pausedBefore)) return [];
   const all = allChecks();
-  const skip = [...pausedIds(), ...(store.get("glow:fresh", {})[tIso] || [])];
+  const skip = [...pausedIds(tIso), ...(store.get("glow:fresh", {})[tIso] || [])];
   return data.heute.checks
     .filter((c) => c.id !== "morgen" && c.id !== "abend" && !skip.includes(c.id))
     .filter((c) => ![...Array(8)].some((_, i) => all[iso(shift(d, -i))]?.[c.id]))
@@ -671,7 +712,7 @@ function freshCard(d) {
                 type: "button",
                 class: "btn-soft",
                 onclick: () => {
-                  store.set("glow:paused", [...pausedIds(), c.id]);
+                  store.set("glow:paused", { ...pausedMap(), [c.id]: tIso });
                   renderToday();
                 },
               },
@@ -883,7 +924,7 @@ function renderToday() {
   // Daily habits card (scheduled vs bonus)
   const dayChecks = getChecks(selectedIso);
   const allChecksNow = allChecks();
-  const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend" && !pausedIds().includes(c.id));
+  const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend" && !pausedIds(selectedIso).includes(c.id));
   // A weekly goal stays scheduled until it is reached; after that it is a bonus.
   const weeklyOpen = (c) => weekCount(c, d, allChecksNow) - (dayChecks[c.id] ? 1 : 0) < c.pro_woche;
   const isScheduled = (c) => (c.pro_woche ? weeklyOpen(c) : scheduledOn(c, d));
@@ -897,7 +938,10 @@ function renderToday() {
   const missedYesterday = (c) =>
     !isFuture && usedYesterday && !c.pro_woche && scheduledOn(c, yesterday) && !yChecks[c.id] && !dayChecks[c.id];
   const subFor = (c) => {
-    if (missedYesterday(c)) return { text: u.missedYesterday, warn: true };
+    if (missedYesterday(c)) {
+      if (jokerCovers(iso(yesterday), c.id)) return { text: u.jokerUsed };
+      return { text: u.missedYesterday, warn: true };
+    }
     const note = autoNote(selectedIso, c.id);
     if (note) return { text: note };
     const own = extra?.subs?.[c.id];
@@ -1756,38 +1800,6 @@ function renderHistory() {
             store.set("glow:reward", id);
             renderHistory();
           })
-        )
-      : null,
-    pausedIds().length ? el("div", { class: "section-head" }, el("h2", {}, u.pausedTitle)) : null,
-    pausedIds().length
-      ? el(
-          "section",
-          { class: "card-pad" },
-          el(
-            "ul",
-            { class: "kv-list" },
-            data.heute.checks
-              .filter((c) => pausedIds().includes(c.id))
-              .map((c) =>
-                el(
-                  "li",
-                  { class: "kv-item fresh-item" },
-                  el("span", { class: "kv-label" }, c.label),
-                  el(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn-soft",
-                      onclick: () => {
-                        store.set("glow:paused", pausedIds().filter((x) => x !== c.id));
-                        renderHistory();
-                      },
-                    },
-                    u.resume
-                  )
-                )
-              )
-          )
         )
       : null
   );
