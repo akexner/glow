@@ -279,7 +279,25 @@ function setTodo(id, val) {
   store.set("glow:todo", all);
 }
 
-function checkRow({ title, sub, done, disabled, onToggle }) {
+// Habit schedule helpers: "pro_woche" = weekly target on any day, "nur" = fixed weekdays.
+function scheduledOn(c, d) {
+  return !c.pro_woche && (!c.nur || c.nur.includes(WD[d.getDay()]));
+}
+
+function weekTarget(c) {
+  return c.pro_woche || (c.nur ? c.nur.length : 7);
+}
+
+function weekDaysOf(d) {
+  const monday = shift(d, -((d.getDay() + 6) % 7));
+  return [...Array(7)].map((_, i) => shift(monday, i));
+}
+
+function weekCount(c, d, all = store.get("glow:checks", {})) {
+  return weekDaysOf(d).filter((x) => all[iso(x)]?.[c.id]).length;
+}
+
+function checkRow({ title, sub, warn, done, disabled, onToggle }) {
   return el(
     "li",
     {},
@@ -293,7 +311,7 @@ function checkRow({ title, sub, done, disabled, onToggle }) {
         onclick: onToggle,
       },
       el("span", { class: "check-circle" }, svg(ICONS.check, "0 0 24 24", 2.6)),
-      el("span", { class: "row-text" }, el("span", { class: "row-title" }, title), sub ? el("span", { class: "row-sub" }, sub) : null)
+      el("span", { class: "row-text" }, el("span", { class: "row-title" }, title), sub ? el("span", { class: warn ? "row-sub warn" : "row-sub" }, sub) : null)
     )
   );
 }
@@ -541,10 +559,27 @@ function renderToday() {
 
   // Daily habits card (scheduled vs bonus)
   const dayChecks = getChecks(selectedIso);
-  const wd = WD[d.getDay()];
+  const allChecksNow = store.get("glow:checks", {});
   const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend");
-  const scheduled = coreHabits.filter((c) => !c.nur || c.nur.includes(wd));
-  const bonus = coreHabits.filter((c) => c.nur && !c.nur.includes(wd));
+  // A weekly goal stays scheduled until it is reached; after that it is a bonus.
+  const weeklyOpen = (c) => weekCount(c, d, allChecksNow) - (dayChecks[c.id] ? 1 : 0) < c.pro_woche;
+  const isScheduled = (c) => (c.pro_woche ? weeklyOpen(c) : scheduledOn(c, d));
+  const scheduled = coreHabits.filter(isScheduled);
+  const bonus = coreHabits.filter((c) => !isScheduled(c));
+  // Never miss twice: flag yesterday's misses, but only if the app was used yesterday.
+  const yesterday = shift(d, -1);
+  const yChecks = allChecksNow[iso(yesterday)] || {};
+  const usedYesterday = Object.values(yChecks).some(Boolean);
+  const missedYesterday = (c) =>
+    !isFuture && usedYesterday && !c.pro_woche && scheduledOn(c, yesterday) && !yChecks[c.id] && !dayChecks[c.id];
+  const subFor = (c) => {
+    if (missedYesterday(c)) return { text: u.missedYesterday, warn: true };
+    if (c.pro_woche) {
+      const plan = c.plan?.length ? u.weekPlan.replace("{plan}", c.plan.join(", ")) : "";
+      return { text: u.weekProgress.replace("{n}", weekCount(c, d, allChecksNow)).replace("{t}", c.pro_woche) + plan };
+    }
+    return { text: c.sub };
+  };
 
   const habitList = (list) =>
     el(
@@ -552,9 +587,11 @@ function renderToday() {
       { class: "rows" },
       list.map((c) => {
         const done = !isFuture && !!dayChecks[c.id];
+        const sub = subFor(c);
         return checkRow({
           title: c.label,
-          sub: c.sub,
+          sub: sub.text,
+          warn: sub.warn,
           done,
           disabled: isFuture,
           onToggle: () => {
@@ -1074,7 +1111,7 @@ function buildWeekMarkdown() {
 
   const lines = [`## ${u.exportHeading} (${startLabel} bis ${endLabel})`];
   for (const c of h.checks) {
-    const target = c.nur ? c.nur.length : 7;
+    const target = weekTarget(c);
     const n = days.filter((d) => allChecks[iso(d)]?.[c.id]).length;
     lines.push(`- ${c.label}: ${n}/${target}`);
   }
@@ -1197,15 +1234,19 @@ function renderHistory() {
   for (const d of weekDays) {
     const k = iso(d);
     if (k > tIso) continue;
-    const wd = WD[d.getDay()];
     const rec = allChecks[k] || {};
     if (Object.values(rec).some(Boolean) || allSkin[k]) loggedDays++;
     for (const c of h.checks) {
-      if (!c.nur || c.nur.includes(wd)) {
+      if (scheduledOn(c, d)) {
         weekTargets++;
         if (rec[c.id]) weekHits++;
       }
     }
+  }
+  // Weekly goals count once per week, capped at their target.
+  for (const c of h.checks.filter((x) => x.pro_woche)) {
+    weekTargets += c.pro_woche;
+    weekHits += Math.min(c.pro_woche, weekCount(c, todayDate, allChecks));
   }
   const weekPct = weekTargets ? Math.round((weekHits / weekTargets) * 100) : 0;
   const elapsedDays = Math.min(7, ((todayDate.getDay() + 6) % 7) + 1);
@@ -1246,9 +1287,9 @@ function renderHistory() {
         let targets = 0;
         const cells = last14.map((d) => {
           const k = iso(d);
-          const scheduled = !c.nur || c.nur.includes(WD[d.getDay()]);
+          const scheduled = c.pro_woche || scheduledOn(c, d);
           const done = !!allChecks[k]?.[c.id];
-          if (scheduled) {
+          if (scheduledOn(c, d)) {
             targets++;
             if (done) hits++;
           }
@@ -1261,6 +1302,11 @@ function renderHistory() {
             .join(" ");
           return el("div", { class: cls });
         });
+        if (c.pro_woche) {
+          // Two weeks shown: target is twice the weekly goal.
+          targets = 2 * c.pro_woche;
+          hits = Math.min(targets, last14.filter((d) => allChecks[iso(d)]?.[c.id]).length);
+        }
         const pct = targets ? Math.round((hits / targets) * 100) : 0;
         return el(
           "div",
