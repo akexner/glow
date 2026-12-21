@@ -1090,6 +1090,77 @@ function buildWeekMarkdown() {
   return lines.join("\n");
 }
 
+// ---------- Send weekly status to the brain (GitHub contents API) ----------
+// Every checkable item in the payload has a stable id like "buy-1a2b3c4d".
+function checkableItems(node, out = {}) {
+  if (Array.isArray(node)) node.forEach((n) => checkableItems(n, out));
+  else if (node && typeof node === "object") {
+    if (typeof node.id === "string" && /^[a-z]+-[0-9a-f]{8}$/.test(node.id)) {
+      const name = node.label && node.text ? `${node.label}: ${node.text}` : node.text || node.was || node.label;
+      if (name) out[node.id] = { name, defaultDone: !!node.defaultDone };
+    }
+    Object.values(node).forEach((v) => checkableItems(v, out));
+  }
+  return out;
+}
+
+function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  const year = t.getUTCFullYear();
+  const week = Math.ceil(((t - Date.UTC(year, 0, 1)) / 86400000 + 1) / 7);
+  return { year, week: String(week).padStart(2, "0") };
+}
+
+function brainNote() {
+  const u = data.ui.history;
+  const items = checkableItems(data);
+  const todo = store.get("glow:todo", {});
+  const done = Object.entries(todo)
+    .filter(([id, v]) => v && items[id] && !items[id].defaultDone)
+    .map(([id]) => `- [x] ${items[id].name}`);
+  const parts = ["---", "typ: notiz", "quelle: glow-app", "---", buildWeekMarkdown()];
+  if (done.length) parts.push("", `## ${u.doneTitle}`, ...done);
+  return parts.join("\n") + "\n";
+}
+
+async function sendToBrain() {
+  const u = data.ui.history;
+  let token = store.get("glow:ghtoken", null);
+  if (!token) {
+    token = (window.prompt(u.tokenPrompt) || "").trim();
+    if (!token) return;
+  }
+  const { year, week } = isoWeek(new Date());
+  const path = `${u.sync.folder}/app-wochenstand-${year}-kw${week}.md`;
+  const api = `https://api.github.com/repos/${u.sync.repo}/contents/${path}`;
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" };
+  try {
+    toast(u.sending);
+    const existing = await fetch(api, { headers, cache: "no-store" });
+    if (existing.status === 401) throw new Error("auth");
+    const sha = existing.ok ? (await existing.json()).sha : undefined;
+    const res = await fetch(api, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        message: `inbox: app-wochenstand kw${week}`,
+        content: b64(new TextEncoder().encode(brainNote())),
+        ...(sha ? { sha } : {}),
+      }),
+    });
+    if (res.status === 401 || res.status === 403 || res.status === 404) throw new Error("auth");
+    if (!res.ok) throw new Error("http");
+    store.set("glow:ghtoken", token);
+    toast(u.sent);
+  } catch (e) {
+    if (e.message === "auth") {
+      store.del("glow:ghtoken");
+      toast(u.tokenError);
+    } else toast(navigator.onLine ? u.sendError : u.sendOffline);
+  }
+}
+
 function downloadBackup() {
   const dump = {
     version: 1,
@@ -1262,11 +1333,12 @@ function renderHistory() {
     el(
       "div",
       { class: "card" },
+      el("button", { type: "button", class: "btn-accent", onclick: sendToBrain }, u.sendWeek),
       el(
         "button",
         {
           type: "button",
-          class: "btn-accent",
+          class: "btn-soft",
           onclick: async () => {
             const text = buildWeekMarkdown();
             try {
@@ -1320,6 +1392,7 @@ function renderHistory() {
         onclick: () => {
           store.del("glow:pw");
           store.del("glow:key");
+          store.del("glow:ghtoken");
           data = null;
           showUnlock();
         },
