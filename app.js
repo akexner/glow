@@ -483,6 +483,10 @@ function renderToday() {
 
   // Active routine card
   const night = eveningSummary(h, d);
+  // "Haut heute" steers the evening: irritated skin pauses the active, blemishes get a reminder.
+  const skinToday = isFuture ? null : getSkin(selectedIso);
+  if (skinToday === "gereizt") Object.assign(night, { label: u.skinIrritatedLabel, caution: u.skinIrritated, isRest: true });
+  else if (skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
   let steps = periodMode === "am"
     ? (minimalMode ? h.minimal_am : h.morgens_steps)
     : (minimalMode ? h.minimal_pm : h.abend_steps);
