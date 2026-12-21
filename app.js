@@ -316,6 +316,18 @@ function scheduledOn(c, d) {
   return !c.pro_woche && (!c.nur || c.nur.includes(WD[d.getDay()]));
 }
 
+// Staged goal time (e.g. bedtime moving earlier step by step); after midnight counts as late.
+function bedTarget(c, d) {
+  const mins = (t) => {
+    const [h, m] = t.split(":").map(Number);
+    return (h < 12 ? h + 24 : h) * 60 + m;
+  };
+  let t = "23:00";
+  for (const st of c.stufen || []) if (iso(d) >= st.ab) t = st.zeit;
+  if (c.samstag && d.getDay() === 6 && mins(c.samstag) > mins(t)) t = c.samstag;
+  return t;
+}
+
 function weekTarget(c) {
   return c.pro_woche || (c.nur ? c.nur.length : 7);
 }
@@ -748,6 +760,7 @@ function renderToday() {
       const progress = u.weekProgress.replace("{n}", weekCount(c, d, allChecksNow)).replace("{t}", c.pro_woche);
       return { text: progress + plan + (own ? ", " + own : "") };
     }
+    if (c.stufen) return { text: u.bedTarget.replace("{zeit}", bedTarget(c, d)) + c.sub };
     return { text: own || c.sub };
   };
 
