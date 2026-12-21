@@ -6,6 +6,7 @@ const tabs = document.getElementById("tabs");
 const toastEl = document.getElementById("toast");
 
 let data = null;
+let extra = null; // optional second file, built on the laptop only
 let selectedIso = null;
 let periodMode = null; // "am" | "pm"
 let minimalMode = false;
@@ -146,24 +147,39 @@ async function deriveKey(pw, salt) {
   );
 }
 
-async function decrypt(pw) {
-  const res = await fetch("data.bin");
+async function decrypt(pw, file = "data.bin") {
+  const res = await fetch(file);
   if (!res.ok) throw new Error("fetch");
   const buf = new Uint8Array(await res.arrayBuffer());
   const salt = buf.slice(0, 16);
   const iv = buf.slice(16, 28);
   const body = buf.slice(28);
-  const cached = store.get("glow:key", null);
+  // Derived keys cached per salt, so unlocking stays fast.
+  const keys = store.get("glow:keys", {});
   let key;
-  if (cached && cached.salt === b64(salt)) {
-    key = await crypto.subtle.importKey("raw", unb64(cached.key), "AES-GCM", false, ["decrypt"]);
+  if (keys[b64(salt)]) {
+    key = await crypto.subtle.importKey("raw", unb64(keys[b64(salt)]), "AES-GCM", false, ["decrypt"]);
   } else {
     key = await deriveKey(pw, salt);
     const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
-    store.set("glow:key", { salt: b64(salt), key: b64(raw) });
+    const keep = Object.entries(keys).slice(-3);
+    store.set("glow:keys", Object.fromEntries([...keep, [b64(salt), b64(raw)]]));
   }
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, body);
   return JSON.parse(new TextDecoder().decode(plain));
+}
+
+async function loadAll(pw) {
+  data = await decrypt(pw);
+  const fresh = await decrypt(pw, "extra.bin").catch(() => null);
+  // The file only carries the last weeks; the phone keeps everything it has seen.
+  const kept = store.get("glow:extra", { auto: {}, notes: {} });
+  if (fresh) {
+    kept.auto = { ...kept.auto, ...fresh.auto };
+    kept.notes = { ...kept.notes, ...fresh.notes };
+    store.set("glow:extra", kept);
+  }
+  extra = fresh ? { ...fresh, auto: kept.auto, notes: kept.notes } : null;
 }
 
 function showUnlock(msg) {
@@ -183,9 +199,9 @@ function showUnlock(msg) {
         e.preventDefault();
         err.textContent = "Entsperre …";
         try {
-          store.del("glow:key");
+          store.del("glow:keys");
           const pw = input.value.trim();
-          data = await decrypt(pw);
+          await loadAll(pw);
           store.set("glow:pw", pw);
           start();
         } catch {
@@ -235,8 +251,24 @@ function eveningSummary(h, d) {
   return { label, caution, isRest: /pause/i.test(label) };
 }
 
+// Own taps win; otherwise pre-filled values from the second file count.
+function allChecks() {
+  const own = store.get("glow:checks", {});
+  const merged = { ...own };
+  for (const [dIso, items] of Object.entries(extra?.auto || {})) {
+    merged[dIso] = { ...merged[dIso] };
+    for (const [id, a] of Object.entries(items)) if (!(id in merged[dIso])) merged[dIso][id] = a.done;
+  }
+  return merged;
+}
+
+function autoNote(dIso, id) {
+  const own = store.get("glow:checks", {})[dIso] || {};
+  return id in own ? null : extra?.auto?.[dIso]?.[id]?.note;
+}
+
 function getChecks(dIso) {
-  return store.get("glow:checks", {})[dIso] || {};
+  return allChecks()[dIso] || {};
 }
 
 function setCheck(dIso, id, val) {
@@ -293,7 +325,7 @@ function weekDaysOf(d) {
   return [...Array(7)].map((_, i) => shift(monday, i));
 }
 
-function weekCount(c, d, all = store.get("glow:checks", {})) {
+function weekCount(c, d, all = allChecks()) {
   return weekDaysOf(d).filter((x) => all[iso(x)]?.[c.id]).length;
 }
 
@@ -334,6 +366,25 @@ function segmentedControl(options, activeId, cls, onSelect) {
       )
     )
   );
+}
+
+function extraCards(place, show = () => true) {
+  return (extra?.cards || [])
+    .filter((c) => c.place === place && show(c))
+    .map((c) =>
+      el(
+        "section",
+        { class: "card-pad" },
+        el("h2", {}, c.title),
+        el(
+          "ul",
+          { class: "kv-list" },
+          c.rows.map((r) =>
+            el("li", { class: "kv-item" }, el("span", { class: "kv-label" }, r.title), el("span", { class: "kv-value" }, r.text))
+          )
+        )
+      )
+    );
 }
 
 function todoCard(title, items) {
@@ -397,7 +448,9 @@ function renderToday() {
     : selectedIso === yIso
       ? u.titleYesterday
       : d.toLocaleDateString("de-DE", { weekday: "long" });
-  const dateLabel = d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+  const dateNote = extra?.notes?.[selectedIso];
+  const dateLabel =
+    d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + (dateNote ? ", " + dateNote : "");
 
   const header = el(
     "header",
@@ -429,17 +482,27 @@ function renderToday() {
     )
   );
 
-  // 7-day strip (current Mon-Sun week around today)
-  const todayDate = new Date();
-  const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
-  const allChecks = store.get("glow:checks", {});
+  // 7-day strip (Mon-Sun week of the selected day); swipe for other weeks, like a calendar.
+  const monday = shift(d, -((d.getDay() + 6) % 7));
+  const checksAll = allChecks();
+  let touchX = null;
   const strip = el(
     "div",
-    { class: "week-strip" },
+    {
+      class: "week-strip",
+      ontouchstart: (e) => (touchX = e.touches[0].clientX),
+      ontouchend: (e) => {
+        const dx = e.changedTouches[0].clientX - (touchX ?? e.changedTouches[0].clientX);
+        if (Math.abs(dx) < 50) return;
+        const next = iso(shift(d, dx < 0 ? 7 : -7));
+        selectedIso = next > tIso ? tIso : next; // no further than this week
+        renderToday();
+      },
+    },
     [...Array(7)].map((_, i) => {
       const wdDate = shift(monday, i);
       const wdIso = iso(wdDate);
-      const dayDone = allChecks[wdIso] && Object.values(allChecks[wdIso]).some(Boolean);
+      const dayDone = checksAll[wdIso] && Object.values(checksAll[wdIso]).some(Boolean);
       const cls = [
         "day-btn",
         wdIso === selectedIso ? "is-selected" : "",
@@ -563,7 +626,7 @@ function renderToday() {
 
   // Daily habits card (scheduled vs bonus)
   const dayChecks = getChecks(selectedIso);
-  const allChecksNow = store.get("glow:checks", {});
+  const allChecksNow = allChecks();
   const coreHabits = h.checks.filter((c) => c.id !== "morgen" && c.id !== "abend");
   // A weekly goal stays scheduled until it is reached; after that it is a bonus.
   const weeklyOpen = (c) => weekCount(c, d, allChecksNow) - (dayChecks[c.id] ? 1 : 0) < c.pro_woche;
@@ -573,16 +636,21 @@ function renderToday() {
   // Never miss twice: flag yesterday's misses, but only if the app was used yesterday.
   const yesterday = shift(d, -1);
   const yChecks = allChecksNow[iso(yesterday)] || {};
-  const usedYesterday = Object.values(yChecks).some(Boolean);
+  // Only own taps show the app was used; pre-filled values do not.
+  const usedYesterday = Object.values(store.get("glow:checks", {})[iso(yesterday)] || {}).some(Boolean);
   const missedYesterday = (c) =>
     !isFuture && usedYesterday && !c.pro_woche && scheduledOn(c, yesterday) && !yChecks[c.id] && !dayChecks[c.id];
   const subFor = (c) => {
     if (missedYesterday(c)) return { text: u.missedYesterday, warn: true };
+    const note = autoNote(selectedIso, c.id);
+    if (note) return { text: note };
+    const own = extra?.subs?.[c.id];
     if (c.pro_woche) {
       const plan = c.plan?.length ? u.weekPlan.replace("{plan}", c.plan.join(", ")) : "";
-      return { text: u.weekProgress.replace("{n}", weekCount(c, d, allChecksNow)).replace("{t}", c.pro_woche) + plan };
+      const progress = u.weekProgress.replace("{n}", weekCount(c, d, allChecksNow)).replace("{t}", c.pro_woche);
+      return { text: progress + plan + (own ? ", " + own : "") };
     }
-    return { text: c.sub };
+    return { text: own || c.sub };
   };
 
   const habitList = (list) =>
@@ -649,7 +717,10 @@ function renderToday() {
     )
   );
 
-  view.replaceChildren(header, strip, ampm, routineCard, checksSection, skinSection);
+  // Extra cards for a habit not yet ticked that day (e.g. what to lift), planned or not.
+  const todayCards = !isToday ? [] : extraCards("today", (c) => !c.when || !dayChecks[c.when]);
+
+  view.replaceChildren(header, strip, ampm, routineCard, checksSection, ...todayCards, skinSection);
 }
 
 // ---------- View: Glow-up (Plan / Regal & Termine / Garderobe) ----------
@@ -972,8 +1043,10 @@ function renderHealth() {
     );
     const steps = todoCard(u.stepsTitle, x.schritte);
     if (steps) nodes.push(steps);
+    nodes.push(...extraCards("protocol"));
   } else if (healthTab === "lab") {
-    const lab = todoCard(u.labTitle, x.blutbild);
+    nodes.push(...extraCards("lab"));
+    const lab = todoCard(u.labTitle, x.labor);
     if (lab) nodes.push(lab);
     if (x.blut_hinweis) nodes.push(el("p", { class: "tiny muted", style: "padding:0 6px" }, x.blut_hinweis));
 
@@ -1105,7 +1178,7 @@ function renderHealth() {
 function buildWeekMarkdown() {
   const u = data.ui.history;
   const h = data.heute;
-  const allChecks = store.get("glow:checks", {});
+  const checksAll = allChecks();
   const allSkin = store.get("glow:skin", {});
   const todayDate = new Date();
   const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
@@ -1116,7 +1189,7 @@ function buildWeekMarkdown() {
   const lines = [`## ${u.exportHeading} (${startLabel} bis ${endLabel})`];
   for (const c of h.checks) {
     const target = weekTarget(c);
-    const n = days.filter((d) => allChecks[iso(d)]?.[c.id]).length;
+    const n = days.filter((d) => checksAll[iso(d)]?.[c.id]).length;
     lines.push(`- ${c.label}: ${n}/${target}`);
   }
   const skinCounts = {};
@@ -1229,7 +1302,7 @@ function renderHistory() {
   const monday = shift(todayDate, -((todayDate.getDay() + 6) % 7));
   const weekDays = [...Array(7)].map((_, i) => shift(monday, i));
   const last14 = [...Array(14)].map((_, i) => shift(todayDate, i - 13));
-  const allChecks = store.get("glow:checks", {});
+  const checksAll = allChecks();
   const allSkin = store.get("glow:skin", {});
 
   let weekHits = 0;
@@ -1238,7 +1311,7 @@ function renderHistory() {
   for (const d of weekDays) {
     const k = iso(d);
     if (k > tIso) continue;
-    const rec = allChecks[k] || {};
+    const rec = checksAll[k] || {};
     if (Object.values(rec).some(Boolean) || allSkin[k]) loggedDays++;
     for (const c of h.checks) {
       if (scheduledOn(c, d)) {
@@ -1250,7 +1323,7 @@ function renderHistory() {
   // Weekly goals count once per week, capped at their target.
   for (const c of h.checks.filter((x) => x.pro_woche)) {
     weekTargets += c.pro_woche;
-    weekHits += Math.min(c.pro_woche, weekCount(c, todayDate, allChecks));
+    weekHits += Math.min(c.pro_woche, weekCount(c, todayDate, checksAll));
   }
   const weekPct = weekTargets ? Math.round((weekHits / weekTargets) * 100) : 0;
   const elapsedDays = Math.min(7, ((todayDate.getDay() + 6) % 7) + 1);
@@ -1292,7 +1365,7 @@ function renderHistory() {
         const cells = last14.map((d) => {
           const k = iso(d);
           const scheduled = c.pro_woche || scheduledOn(c, d);
-          const done = !!allChecks[k]?.[c.id];
+          const done = !!checksAll[k]?.[c.id];
           if (scheduledOn(c, d)) {
             targets++;
             if (done) hits++;
@@ -1309,7 +1382,7 @@ function renderHistory() {
         if (c.pro_woche) {
           // Two weeks shown: target is twice the weekly goal.
           targets = 2 * c.pro_woche;
-          hits = Math.min(targets, last14.filter((d) => allChecks[iso(d)]?.[c.id]).length);
+          hits = Math.min(targets, last14.filter((d) => checksAll[iso(d)]?.[c.id]).length);
         }
         const pct = targets ? Math.round((hits / targets) * 100) : 0;
         return el(
@@ -1441,9 +1514,10 @@ function renderHistory() {
         class: "link-btn",
         onclick: () => {
           store.del("glow:pw");
-          store.del("glow:key");
+          store.del("glow:keys");
           store.del("glow:ghtoken");
           data = null;
+          extra = null;
           showUnlock();
         },
       },
@@ -1503,7 +1577,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
   const pw = store.get("glow:pw", null);
   if (!pw) return showUnlock();
   try {
-    data = await decrypt(pw);
+    await loadAll(pw);
     start();
   } catch {
     showUnlock("Bitte Passwort neu eingeben.");
