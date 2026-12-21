@@ -708,6 +708,11 @@ main {
   font-weight: 600;
 }
 
+.row-sub.ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
 /* List items inside cards (no borders) */
 .kv-list {
   list-style: none;

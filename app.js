@@ -553,7 +553,7 @@ function potCard() {
   );
 }
 
-function checkRow({ title, sub, warn, done, disabled, onToggle }) {
+function checkRow({ title, sub, warn, ok, done, disabled, onToggle }) {
   return el(
     "li",
     {},
@@ -567,7 +567,7 @@ function checkRow({ title, sub, warn, done, disabled, onToggle }) {
         onclick: onToggle,
       },
       el("span", { class: "check-circle" }, svg(ICONS.check, "0 0 24 24", 2.6)),
-      el("span", { class: "row-text" }, el("span", { class: "row-title" }, title), sub ? el("span", { class: warn ? "row-sub warn" : "row-sub" }, sub) : null)
+      el("span", { class: "row-text" }, el("span", { class: "row-title" }, title), sub ? el("span", { class: warn ? "row-sub warn" : ok ? "row-sub ok" : "row-sub" }, sub) : null)
     )
   );
 }
@@ -939,7 +939,7 @@ function renderToday() {
     !isFuture && usedYesterday && !c.pro_woche && scheduledOn(c, yesterday) && !yChecks[c.id] && !dayChecks[c.id];
   const subFor = (c) => {
     if (missedYesterday(c)) {
-      if (jokerCovers(iso(yesterday), c.id)) return { text: u.jokerUsed };
+      if (jokerCovers(iso(yesterday), c.id)) return { text: u.jokerUsed, ok: true }; // shown only, never sent to the brain
       return { text: u.missedYesterday, warn: true };
     }
     const note = autoNote(selectedIso, c.id);
@@ -965,6 +965,7 @@ function renderToday() {
           title: c.label,
           sub: sub.text,
           warn: sub.warn,
+          ok: sub.ok,
           done,
           disabled: isFuture,
           onToggle: () => {
