@@ -1,5 +1,5 @@
 // Network first (fresh data when online), cache as offline fallback.
-const CACHE = "app-bd025a9e15";
+const CACHE = "app-567f6d36d9";
 const FILES = [
   "./",
   "index.html",

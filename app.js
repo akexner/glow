@@ -258,6 +258,7 @@ function showUnlock(msg) {
           const pw = input.value.trim();
           await loadAll(pw);
           store.set("glow:pw", pw);
+          input.blur();
           start();
         } catch {
           err.textContent = T0.wrong;
@@ -1874,10 +1875,27 @@ function start() {
   );
   tabs.hidden = false;
   route();
+  healViewport();
 }
+
+// iOS home-screen apps: after the keyboard closes the viewport can stay
+// shrunk and the fixed dock floats mid-screen; a forced reflow resets it.
+function healViewport() {
+  setTimeout(() => {
+    const y = window.scrollY;
+    document.body.style.display = "none";
+    void document.body.offsetHeight;
+    document.body.style.display = "";
+    window.scrollTo(0, y);
+  }, 350);
+}
+document.addEventListener("focusout", (e) => {
+  if (e.target.matches?.("input, textarea")) healViewport();
+});
 
 window.addEventListener("hashchange", () => data && route());
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") healViewport();
   if (document.visibilityState === "visible" && data && (location.hash || "#today") === "#today") {
     selectedIso = todayIso();
     renderToday();
