@@ -39,7 +39,11 @@ const store = {
   set(k, v) {
     try {
       localStorage.setItem(k, JSON.stringify(v));
-    } catch {}
+    } catch {
+      // Storage full or blocked: say so once instead of losing ticks silently.
+      if (!store.failed && data?.ui?.history?.saveError) toast(data.ui.history.saveError);
+      store.failed = true;
+    }
   },
   del(k) {
     try {
@@ -285,8 +289,55 @@ function showUnlock(msg) {
 }
 
 // ---------- State helpers ----------
+// A phase starts on its date, or later: only after 14 days without an "irritated" entry.
+function phaseStarts(h) {
+  const skin = store.get("glow:skin", {});
+  const irritated = Object.keys(skin).filter((k) => skin[k] === "gereizt").sort();
+  const starts = [null];
+  for (let i = 1; i < h.phasen.length; i++) {
+    let planned = iso(shift(fromIso(h.phasen[i - 1].bis), 1));
+    const original = planned;
+    // A phase moved back keeps its length: the next one moves with it.
+    if (i > 1) {
+      const length = (fromIso(planned) - fromIso(iso(shift(fromIso(h.phasen[i - 2].bis), 1)))) / 864e5;
+      const earliest = iso(shift(fromIso(starts[i - 1].start), Math.round(length)));
+      if (earliest > planned) planned = earliest;
+    }
+    let start = planned;
+    let why = starts[i - 1]?.why || null;
+    for (let n = 0; n < 20; n++) {
+      const from = iso(shift(fromIso(start), -14));
+      const g = irritated.filter((k) => k >= from && k < start).pop();
+      if (!g) break;
+      why = g;
+      start = iso(shift(fromIso(g), 15));
+    }
+    starts.push({ start, why: start > original ? why : null });
+  }
+  return starts;
+}
+
 function phaseFor(h, dIso) {
-  return h.phasen.find((p) => !p.bis || dIso <= p.bis) || h.phasen[h.phasen.length - 1];
+  const starts = phaseStarts(h);
+  let cur = h.phasen[0];
+  h.phasen.forEach((p, i) => {
+    if (i && dIso >= starts[i].start) cur = p;
+  });
+  return cur;
+}
+
+// Irritated skin rests the evening active until three calm days are logged (a week at most).
+function skinRest(dIso) {
+  const skin = store.get("glow:skin", {});
+  const d = fromIso(dIso);
+  for (let i = 0; i <= 7; i++) {
+    if (skin[iso(shift(d, -i))] !== "gereizt") continue;
+    if (i === 0) return "today";
+    let calm = 0;
+    for (let j = i - 1; j >= 0; j--) if (skin[iso(shift(d, -j))] === "ruhig") calm++;
+    return calm < 3 ? "since" : null;
+  }
+  return null;
 }
 
 function eveningSummary(h, d) {
@@ -478,36 +529,30 @@ function cheer(c, dIso) {
   toast(fresh ? u.badgeNew.replace("{b}", fresh) : msg.replace("{e}", money((back ? 3 : 1) * rate)));
 }
 
-// Points only: every n points earn a joker that covers one missed day (like a streak freeze).
-function jokers() {
-  const every = data.heute.topf?.joker || 0;
-  const pts = points();
+// Free days: a fixed number per week, nothing to earn; each covers one missed day.
+const FREE_DAYS = 2;
+function jokers(d = new Date()) {
   const used = store.get("glow:jokers", []);
-  return { every, pts, used, left: every ? Math.floor(pts / every) - used.length : 0 };
+  const week = weekDaysOf(d).map(iso);
+  return { used, left: FREE_DAYS - new Set(used.filter((x) => week.includes(x.day)).map((x) => x.day)).size };
 }
 
-// Returns true if a joker covers this miss (uses one the first time it is needed).
+// Returns true if a free day covers this miss (uses one the first time it is needed).
 function jokerCovers(dayIso, id) {
-  if (rewardMode() !== "points") return false;
-  const j = jokers();
+  const j = jokers(fromIso(dayIso));
   if (j.used.some((x) => x.day === dayIso && x.id === id)) return true;
-  if (j.left < 1) return false;
+  if (j.left < 1 && !j.used.some((x) => x.day === dayIso)) return false;
   store.set("glow:jokers", [...j.used, { day: dayIso, id }]);
   return true;
 }
 
 function jokerCard() {
   const u = data.ui.today;
-  const j = jokers();
-  if (!j.every) return null;
-  const rest = j.every - (j.pts % j.every);
-  const pct = Math.round(((j.pts % j.every) / j.every) * 100);
+  const left = Math.max(0, jokers().left);
   return el(
     "section",
     { class: "card-pad" },
-    el("div", { class: "reward-head" }, el("h2", {}, u.jokerTitle), el("span", { class: "reward-sum" }, u.jokerHave.replace("{n}", Math.max(0, j.left)))),
-    el("p", { class: "small muted" }, u.jokerNext.replace("{p}", money(rest * data.heute.topf.rate))),
-    el("div", { class: "progress-track" }, el("div", { class: "progress-fill", style: `width:${pct}%` })),
+    el("div", { class: "reward-head" }, el("h2", {}, u.jokerTitle), el("span", { class: "reward-sum" }, u.jokerHave.replace("{n}", left).replace("{t}", FREE_DAYS))),
     el("p", { class: "small muted" }, u.jokerHow)
   );
 }
@@ -844,7 +889,8 @@ function renderToday() {
   const night = eveningSummary(h, d);
   // "Haut heute" steers the evening: irritated skin pauses the active, blemishes get a reminder.
   const skinToday = isFuture ? null : getSkin(selectedIso);
-  if (skinToday === "gereizt") Object.assign(night, { label: u.skinIrritatedLabel, caution: u.skinIrritated, isRest: true });
+  const rest = skinRest(selectedIso);
+  if (rest) Object.assign(night, { label: u.skinIrritatedLabel, caution: rest === "today" ? u.skinIrritated : u.skinRestUntil, isRest: true });
   else if (skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
   let steps = periodMode === "am"
     ? (minimalMode ? h.minimal_am : h.morgens_steps)
@@ -1001,7 +1047,7 @@ function renderToday() {
     el("div", { class: "section-head" }, el("h2", {}, u.skinTitle)),
     el(
       "div",
-      { class: "seg seg-3" },
+      { class: `seg seg-${u.skinOptions.length}` },
       u.skinOptions.map((o) =>
         el(
           "button",
@@ -1027,7 +1073,9 @@ function renderToday() {
   const reward = isToday ? potCard() : null;
   const fresh = isToday ? freshCard(d) : null;
 
-  view.replaceChildren(header, strip, ...[fresh].filter(Boolean), ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection);
+  const backup = isToday ? backupCard() : null;
+
+  view.replaceChildren(header, strip, ...[fresh].filter(Boolean), ampm, routineCard, checksSection, ...[reward].filter(Boolean), ...todayCards, skinSection, ...[backup].filter(Boolean));
 }
 
 // ---------- View: Glow-up (Plan / Regal & Termine / Garderobe) ----------
@@ -1092,6 +1140,8 @@ function renderPlan() {
         g.phasen_text.map((p, idx) => {
           const ph = g.phasen[idx];
           const isCurrent = ph && ph.bis === curPhase.bis;
+          const moved = phaseStarts(h)[idx];
+          const day = (k) => fromIso(k).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" });
           return el(
             "div",
             { class: `phase-block${isCurrent ? " is-current" : ""}` },
@@ -1101,7 +1151,8 @@ function renderPlan() {
               el("span", { class: "kv-label phase-name" }, p.label),
               isCurrent ? el("span", { class: "phase-state" }, u.phaseActive) : null
             ),
-            el("span", { class: "kv-value" }, p.text)
+            el("span", { class: "kv-value" }, p.text),
+            moved?.why ? el("span", { class: "small ink2" }, u.phaseShift.replace("{d}", day(moved.start)).replace("{g}", day(moved.why))) : null
           );
         })
       )
@@ -1182,7 +1233,7 @@ function renderPlan() {
         )
       )
     );
-    nodes.push(termsSection);
+    nodes.push(termsSection, visitCard());
 
     const shelfSection = el(
       "section",
@@ -1557,6 +1608,8 @@ function downloadBackup() {
     steps: store.get("glow:steps", {}),
     skin: store.get("glow:skin", {}),
     todo: store.get("glow:todo", {}),
+    jokers: store.get("glow:jokers", []),
+    spent: store.get("glow:spent", []),
     theme: getTheme(),
   };
   const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
@@ -1566,6 +1619,93 @@ function downloadBackup() {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+  store.set("glow:lastBackup", todayIso());
+}
+
+// A quiet reminder once the last backup is over a week old (the phone may clear web storage).
+function backupCard() {
+  const u = data.ui.history;
+  const last = store.get("glow:lastBackup", null);
+  const since = last || Object.keys(store.get("glow:checks", {})).sort()[0];
+  if (!since || (fromIso(todayIso()) - fromIso(since)) / 864e5 < 7) return null;
+  const day = last && fromIso(last).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" });
+  return el(
+    "section",
+    { class: "card-pad" },
+    el("h2", {}, u.backupTitle),
+    el("p", { class: "small muted" }, last ? u.backupOld.replace("{d}", day) : u.backupNone),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "btn-soft",
+        onclick: () => {
+          downloadBackup();
+          renderToday();
+        },
+      },
+      u.downloadBackup
+    )
+  );
+}
+
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = el("textarea", { style: "position:fixed;opacity:0" }, text);
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  toast(okMsg);
+}
+
+// One page to show at the dermatologist: what was used how often, and how the skin reacted.
+function visitCard() {
+  const u = data.ui.plan;
+  const h = data.heute;
+  const days = [...Array(28)].map((_, i) => shift(new Date(), -i)); // newest first
+  const steps = store.get("glow:steps", {});
+  const skin = store.get("glow:skin", {});
+  const checks = allChecks();
+  const day = (k) => fromIso(k).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" });
+  const activeIds = h.abend_steps.filter((s) => s.slot === "active").map((s) => s.id);
+  const used = {};
+  for (const d of days) {
+    const k = iso(d);
+    if (!activeIds.some((id) => steps[k]?.pm?.[id])) continue;
+    const night = eveningSummary(h, d);
+    if (!night.isRest) (used[night.label] = used[night.label] || []).push(k);
+  }
+  const count = (id) => days.filter((d) => checks[iso(d)]?.[id]).length;
+  const skinParts = data.ui.today.skinOptions
+    .map((o) => {
+      const ks = days.map(iso).filter((k) => skin[k] === o.id).reverse();
+      if (!ks.length) return null;
+      return `${o.label} ${ks.length}×` + (o.id === "gereizt" ? ` (${ks.map(day).join(", ")})` : "");
+    })
+    .filter(Boolean);
+  const rows = [
+    { title: u.visitPhase, text: phaseFor(h, todayIso()).label },
+    ...Object.entries(used).map(([label, ks]) => ({ title: label, text: u.visitUsed.replace("{n}", ks.length).replace("{d}", day(ks[0])) })),
+    { title: u.visitRoutine, text: u.visitRoutineText.replace("{a}", count("morgen")).replace("{p}", count("abend")) },
+    { title: u.visitSkin, text: skinParts.join(", ") || u.visitNone },
+  ];
+  const text = [`${u.visitTitle} (${u.visitSub})`, ...rows.map((r) => `- ${r.title}: ${r.text}`)].join("\n");
+  return el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.visitTitle)),
+    el(
+      "div",
+      { class: "card-pad" },
+      el("p", { class: "small muted" }, u.visitSub),
+      kvList(rows),
+      el("button", { type: "button", class: "btn-soft", onclick: () => copyText(text, u.visitCopied) }, u.visitCopy)
+    )
+  );
 }
 
 function renderHistory() {
@@ -1599,7 +1739,6 @@ function renderHistory() {
     weekTargets += c.pro_woche;
     weekHits += Math.min(c.pro_woche, weekCount(c, todayDate, checksAll));
   }
-  const weekPct = weekTargets ? Math.round((weekHits / weekTargets) * 100) : 0;
   const elapsedDays = Math.min(7, ((todayDate.getDay() + 6) % 7) + 1);
 
   const header = el(
@@ -1615,7 +1754,7 @@ function renderHistory() {
     el(
       "div",
       { class: "kpi-box" },
-      el("span", { class: "kpi-num" }, `${weekPct} %`),
+      el("span", { class: "kpi-num" }, `${weekHits}/${weekTargets}`),
       el("span", { class: "small muted" }, u.weekTitle)
     ),
     el(
@@ -1658,11 +1797,10 @@ function renderHistory() {
           targets = 2 * c.pro_woche;
           hits = Math.min(targets, last14.filter((d) => checksAll[iso(d)]?.[c.id]).length);
         }
-        const pct = targets ? Math.round((hits / targets) * 100) : 0;
         return el(
           "div",
           { class: "matrix-item" },
-          el("div", { class: "matrix-head" }, el("span", { class: "small" }, c.label), el("span", { class: "matrix-pct" }, `${pct} %`)),
+          el("div", { class: "matrix-head" }, el("span", { class: "small" }, c.label), el("span", { class: "matrix-pct" }, u.ofPlanned.replace("{n}", hits).replace("{t}", targets))),
           el("div", { class: "matrix-cells" }, cells)
         );
       }),
@@ -1677,7 +1815,7 @@ function renderHistory() {
             "span",
             { class: "tiny skin-legend" },
             data.ui.today.skinOptions.map((o) =>
-              el("span", { class: o.id === "ruhig" ? "tone-ok" : o.id === "unrein" ? "tone-warn" : "" , style: o.id === "gereizt" ? "color:var(--accent);font-weight:600" : "" }, o.label)
+              el("span", { class: { ruhig: "tone-ok", unrein: "tone-warn", trocken: "muted" }[o.id] || "", style: o.id === "gereizt" ? "color:var(--accent);font-weight:600" : "" }, o.label)
             )
           )
         ),
@@ -1714,6 +1852,8 @@ function renderHistory() {
         if (parsed.steps) store.set("glow:steps", parsed.steps);
         if (parsed.skin) store.set("glow:skin", parsed.skin);
         if (parsed.todo) store.set("glow:todo", parsed.todo);
+        if (parsed.jokers) store.set("glow:jokers", parsed.jokers);
+        if (parsed.spent) store.set("glow:spent", parsed.spent);
         if (parsed.theme) applyTheme(parsed.theme);
         toast(u.imported);
         renderHistory();
@@ -1736,20 +1876,7 @@ function renderHistory() {
         {
           type: "button",
           class: "btn-soft",
-          onclick: async () => {
-            const text = buildWeekMarkdown();
-            try {
-              await navigator.clipboard.writeText(text);
-              toast(u.copied);
-            } catch {
-              const ta = el("textarea", { style: "position:fixed;opacity:0" }, text);
-              document.body.append(ta);
-              ta.select();
-              document.execCommand("copy");
-              ta.remove();
-              toast(u.copied);
-            }
-          },
+          onclick: () => copyText(buildWeekMarkdown(), u.copied),
         },
         u.copyWeek
       ),
@@ -1874,6 +2001,7 @@ function start() {
     })
   );
   tabs.hidden = false;
+  navigator.storage?.persist?.(); // ask the browser not to clear the ticks
   route();
   healViewport();
 }

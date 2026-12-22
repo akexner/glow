@@ -471,6 +471,10 @@ main {
   grid-template-columns: repeat(3, 1fr);
 }
 
+.seg-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .seg button {
   border: 0;
   background: transparent;
@@ -996,6 +1000,10 @@ details.fold[open] .fold-chevron {
 
 .m-cell.is-ruhig {
   background: var(--ok);
+}
+
+.m-cell.is-trocken {
+  background: var(--muted);
 }
 
 .m-cell.is-unrein {
