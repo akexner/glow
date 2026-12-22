@@ -1,5 +1,5 @@
 // Network first (fresh data when online), cache as offline fallback.
-const CACHE = "app-1e7b5128a4";
+const CACHE = "app-32ab9c4fe3";
 const FILES = [
   "./",
   "index.html",
@@ -12,7 +12,8 @@ const FILES = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  // The second data file is optional: keep it for offline use, but never fail without it.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES).then(() => c.add("extra.bin").catch(() => {}))));
   self.skipWaiting();
 });
 
@@ -37,6 +38,6 @@ self.addEventListener("fetch", (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match("index.html")))
+      .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || (req.mode === "navigate" ? caches.match("index.html") : Response.error())))
   );
 });

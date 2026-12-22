@@ -146,7 +146,7 @@ function applyTheme(mode) {
 
 function toggleThemeQuick() {
   applyTheme(isDarkEffective() ? "light" : "dark");
-  route();
+  route(true);
 }
 
 // ---------- Crypto ----------
@@ -195,11 +195,13 @@ async function loadAll(pw) {
   const keyName = lang === "en" ? "glow:extra:en" : "glow:extra";
   const kept = store.get(keyName, { auto: {}, notes: {} });
   if (fresh) {
-    kept.auto = { ...kept.auto, ...fresh.auto };
-    kept.notes = { ...kept.notes, ...fresh.notes };
-    store.set(keyName, kept);
+    const next = { ...fresh, auto: { ...kept.auto, ...fresh.auto }, notes: { ...kept.notes, ...fresh.notes } };
+    store.set(keyName, next);
+    extra = next;
+  } else {
+    // Offline or not loadable: fall back to the last copy instead of dropping everything.
+    extra = Object.keys(kept.auto || {}).length || kept.cards ? kept : null;
   }
-  extra = fresh ? { ...fresh, auto: kept.auto, notes: kept.notes } : null;
 }
 
 // ---------- Language ----------
@@ -317,13 +319,24 @@ function phaseStarts(h) {
   return starts;
 }
 
-function phaseFor(h, dIso) {
+// Irritated during a running phase: one step back until 14 days have passed without it.
+function phaseInfo(h, dIso) {
   const starts = phaseStarts(h);
-  let cur = h.phasen[0];
+  let idx = 0;
   h.phasen.forEach((p, i) => {
-    if (i && dIso >= starts[i].start) cur = p;
+    if (i && dIso >= starts[i].start) idx = i;
   });
-  return cur;
+  if (idx) {
+    const skin = store.get("glow:skin", {});
+    const from = iso(shift(fromIso(dIso), -14));
+    const g = Object.keys(skin).filter((k) => skin[k] === "gereizt" && k >= starts[idx].start && k >= from && k <= dIso).sort().pop();
+    if (g) return { idx, phase: h.phasen[idx - 1], back: { until: iso(shift(fromIso(g), 15)), why: g } };
+  }
+  return { idx, phase: h.phasen[idx], back: null };
+}
+
+function phaseFor(h, dIso) {
+  return phaseInfo(h, dIso).phase;
 }
 
 // Irritated skin rests the evening active until three calm days are logged (a week at most).
@@ -352,10 +365,10 @@ function eveningSummary(h, d) {
   if (!s) return { label: data.ui.today.rest, caution: phase.hinweis || data.ui.today.cautionRest, isRest: true };
   const label = tr(s[0].toUpperCase() + s.slice(1));
   let caution = phase.hinweis || "";
-  if (/lotion/i.test(label)) caution = data.ui.today.cautionLotion;
-  else if (/maske/i.test(label)) caution = data.ui.today.cautionMask;
-  else if (/pause/i.test(label)) caution = data.ui.today.cautionRest;
-  return { label, caution, isRest: /pause/i.test(label) };
+  if (/lotion/i.test(s)) caution = data.ui.today.cautionLotion;
+  else if (/maske/i.test(s)) caution = data.ui.today.cautionMask;
+  else if (/pause/i.test(s)) caution = data.ui.today.cautionRest;
+  return { label, caution, isRest: /pause/i.test(s) };
 }
 
 // Own taps win; otherwise pre-filled values from the second file count.
@@ -437,6 +450,9 @@ function standText(s) {
   return m && lang === "en" ? `${m[2]}/${m[1]}/${m[3]}, ${clock(m[4])}` : s;
 }
 
+// "12.11.2026" -> "11/12/2026" in English.
+const dateText = (s) => (lang === "en" ? s.replace(/\b(\d{2})\.(\d{2})\.(\d{4})\b/g, "$2/$1/$3") : s);
+
 function bedTarget(c, d) {
   const mins = (t) => {
     const [h, m] = t.split(":").map(Number);
@@ -476,7 +492,8 @@ function isComeback(c, d, all, own = null) {
   // A real miss: measured as missed, or the app was used that day without this tick.
   const prev = all[iso(p)] || {};
   const ownPrev = (own || store.get("glow:checks", {}))[iso(p)] || {};
-  return prev[c.id] === false || (Object.values(ownPrev).some(Boolean) && !prev[c.id]);
+  const measured = extra?.auto?.[iso(p)]?.[c.id]?.done === false;
+  return !prev[c.id] && (measured || Object.values(ownPrev).some(Boolean));
 }
 
 function points(all = allChecks(), days = null) {
@@ -532,7 +549,8 @@ function cheer(c, dIso) {
 // Free days: a fixed number per week, nothing to earn; each covers one missed day.
 const FREE_DAYS = 2;
 function jokers(d = new Date()) {
-  const used = store.get("glow:jokers", []);
+  const all = allChecks();
+  const used = store.get("glow:jokers", []).filter((x) => !all[x.day]?.[x.id]);
   const week = weekDaysOf(d).map(iso);
   return { used, left: FREE_DAYS - new Set(used.filter((x) => week.includes(x.day)).map((x) => x.day)).size };
 }
@@ -793,6 +811,14 @@ function renderToday() {
   const dateLabel =
     d.toLocaleDateString(LOC(), { weekday: "long", day: "numeric", month: "long" }) + (dateNote ? ", " + dateNote : "");
 
+  // Active routine card
+  const night = eveningSummary(h, d);
+  // "Haut heute" steers the evening: irritated skin pauses the active, blemishes get a reminder.
+  const skinToday = isFuture ? null : getSkin(selectedIso);
+  const rest = skinRest(selectedIso);
+  if (rest) Object.assign(night, { label: u.skinIrritatedLabel, caution: rest === "today" ? u.skinIrritated : u.skinRestUntil, isRest: true });
+  else if (skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
+
   const header = el(
     "header",
     { class: "head" },
@@ -800,7 +826,8 @@ function renderToday() {
       "div",
       { class: "head-text" },
       el("h1", {}, title),
-      el("p", { class: "muted small" }, dateLabel)
+      el("p", { class: "muted small" }, dateLabel),
+      el("p", { class: "small tonight" }, (isToday ? u.tonight : u.thatEvening).replace("{x}", night.label))
     ),
     el(
       "div",
@@ -885,13 +912,6 @@ function renderToday() {
     }
   );
 
-  // Active routine card
-  const night = eveningSummary(h, d);
-  // "Haut heute" steers the evening: irritated skin pauses the active, blemishes get a reminder.
-  const skinToday = isFuture ? null : getSkin(selectedIso);
-  const rest = skinRest(selectedIso);
-  if (rest) Object.assign(night, { label: u.skinIrritatedLabel, caution: rest === "today" ? u.skinIrritated : u.skinRestUntil, isRest: true });
-  else if (skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
   let steps = periodMode === "am"
     ? (minimalMode ? h.minimal_am : h.morgens_steps)
     : (minimalMode ? h.minimal_pm : h.abend_steps);
@@ -907,10 +927,10 @@ function renderToday() {
   const habitKey = periodMode === "am" ? "morgen" : "abend";
   const routineStatus = isFuture
     ? u.futureHint
-    : minimalMode
-      ? u.minimalActive
-      : requiredDone
-        ? u.done
+    : requiredDone
+      ? u.done
+      : minimalMode
+        ? u.minimalActive
         : u.stepsOf.replace("{n}", String(doneCount)).replace("{t}", String(steps.length));
 
   const routineCard = el(
@@ -1086,7 +1106,8 @@ function renderPlan() {
   const h = data.heute;
   const tIso = todayIso();
   const todayWd = WD[new Date().getDay()];
-  const curPhase = phaseFor(h, tIso);
+  const info = phaseInfo(h, tIso);
+  const curPhase = info.phase;
 
   const header = el(
     "header",
@@ -1138,9 +1159,27 @@ function renderPlan() {
         "div",
         { class: "card" },
         g.phasen_text.map((p, idx) => {
-          const ph = g.phasen[idx];
-          const isCurrent = ph && ph.bis === curPhase.bis;
-          const moved = phaseStarts(h)[idx];
+          // A text line covers every phase that starts on or after its date ("Ab 28.12.2026").
+          const srcText = (data.de || data).glow.phasen_text;
+          const textDate = (k) => {
+            const m = /(\d{2})\.(\d{2})\.(\d{4})/.exec(srcText[k].label);
+            return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+          };
+          const textOf = (i) => {
+            const planned = i ? iso(shift(fromIso(h.phasen[i - 1].bis), 1)) : "";
+            let best = 0;
+            srcText.forEach((_, k) => {
+              if (k && textDate(k) && textDate(k) <= planned) best = k;
+            });
+            return best;
+          };
+          const starts = phaseStarts(h);
+          const isCurrent = textOf(info.back ? info.idx - 1 : info.idx) === idx;
+          const back = info.back && textOf(info.idx) === idx ? info.back : null;
+          const movedAt = starts.findIndex((st, i) => i && st.why && st.why !== back?.why && textOf(i) === idx);
+          const moved = starts[movedAt];
+          // The line's own start moved, or a later step inside the same line.
+          const shiftText = movedAt > 0 && textOf(movedAt - 1) === idx ? u.phaseShiftNext : u.phaseShift;
           const day = (k) => fromIso(k).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" });
           return el(
             "div",
@@ -1152,7 +1191,8 @@ function renderPlan() {
               isCurrent ? el("span", { class: "phase-state" }, u.phaseActive) : null
             ),
             el("span", { class: "kv-value" }, p.text),
-            moved?.why ? el("span", { class: "small ink2" }, u.phaseShift.replace("{d}", day(moved.start)).replace("{g}", day(moved.why))) : null
+            moved?.why ? el("span", { class: "small ink2" }, shiftText.replace("{d}", day(moved.start)).replace("{g}", day(moved.why))) : null,
+            back ? el("span", { class: "small ink2" }, u.phaseBack.replace("{d}", day(back.until)).replace("{g}", day(back.why))) : null
           );
         })
       )
@@ -1217,7 +1257,7 @@ function renderPlan() {
           { class: "rows" },
           sortedTerms.map((t) => {
             const done = getTodo(t.id, false);
-            const meta = [t.next, t.rhythmus ? u.rhythmPrefix + t.rhythmus : "", t.letzter ? u.lastPrefix + t.letzter : ""]
+            const meta = [t.next, t.rhythmus ? u.rhythmPrefix + t.rhythmus : "", t.letzter ? u.lastPrefix + dateText(t.letzter) : ""]
               .filter(Boolean)
               .join(", ");
             return checkRow({
@@ -1610,6 +1650,8 @@ function downloadBackup() {
     todo: store.get("glow:todo", {}),
     jokers: store.get("glow:jokers", []),
     spent: store.get("glow:spent", []),
+    paused: pausedMap(),
+    reward: rewardMode(),
     theme: getTheme(),
   };
   const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
@@ -1717,6 +1759,7 @@ function renderHistory() {
   const weekDays = [...Array(7)].map((_, i) => shift(monday, i));
   const last14 = [...Array(14)].map((_, i) => shift(todayDate, i - 13));
   const checksAll = allChecks();
+  const ownChecks = store.get("glow:checks", {});
   const allSkin = store.get("glow:skin", {});
 
   let weekHits = 0;
@@ -1726,7 +1769,8 @@ function renderHistory() {
     const k = iso(d);
     if (k > tIso) continue;
     const rec = checksAll[k] || {};
-    if (Object.values(rec).some(Boolean) || allSkin[k]) loggedDays++;
+    // Only own entries count as logged; pre-filled values do not.
+    if (Object.values(ownChecks[k] || {}).some(Boolean) || allSkin[k]) loggedDays++;
     for (const c of h.checks) {
       if (scheduledOn(c, d)) {
         weekTargets++;
@@ -1854,6 +1898,8 @@ function renderHistory() {
         if (parsed.todo) store.set("glow:todo", parsed.todo);
         if (parsed.jokers) store.set("glow:jokers", parsed.jokers);
         if (parsed.spent) store.set("glow:spent", parsed.spent);
+        if (parsed.paused) store.set("glow:paused", parsed.paused);
+        if (parsed.reward) store.set("glow:reward", parsed.reward);
         if (parsed.theme) applyTheme(parsed.theme);
         toast(u.imported);
         renderHistory();
@@ -2022,12 +2068,20 @@ document.addEventListener("focusout", (e) => {
 });
 
 window.addEventListener("hashchange", () => data && route());
+let hiddenAt = Date.now();
+let lastDay = todayIso();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") healViewport();
-  if (document.visibilityState === "visible" && data && (location.hash || "#today") === "#today") {
-    selectedIso = todayIso();
-    renderToday();
-  }
+  if (document.visibilityState !== "visible") return void (hiddenAt = Date.now());
+  healViewport();
+  if (!data) return;
+  // A new day or a long break: back to today and to the fitting half of the day.
+  const onToday = (location.hash || "#today") === "#today";
+  if (lastDay !== todayIso() || Date.now() - hiddenAt > 30 * 60 * 1000) {
+    lastDay = todayIso();
+    selectedIso = lastDay;
+    periodMode = null;
+    route(!onToday);
+  } else if (onToday) renderToday();
 });
 
 if (window.matchMedia) {

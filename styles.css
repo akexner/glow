@@ -423,7 +423,7 @@ main {
 }
 
 .day-btn.has-log .dot {
-  background: var(--accent);
+  background: var(--ok);
 }
 
 .day-btn.is-future {
@@ -438,7 +438,7 @@ main {
 }
 
 .day-btn.is-selected.has-log .dot {
-  background: var(--accent);
+  background: var(--ok);
 }
 
 .day-btn.is-today:not(.is-selected) .dn {
@@ -598,7 +598,7 @@ main {
 .progress-fill {
   height: 100%;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--ok);
   transition: width 0.2s ease;
 }
 
@@ -674,8 +674,8 @@ main {
 }
 
 .row-btn.done .check-circle {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--ok);
+  border-color: var(--ok);
 }
 
 .row-btn.done .check-circle svg {
@@ -708,7 +708,7 @@ main {
 }
 
 .row-sub.warn {
-  color: var(--accent);
+  color: var(--ink-2);
   font-weight: 600;
 }
 
@@ -1131,17 +1131,20 @@ nav.dock a:active {
 /* Badges (earned milestones) */
 .badge-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .badge-chip {
-  background: var(--ok-soft);
   color: var(--ok);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-  padding: 6px 10px;
-  border-radius: 999px;
+}
+
+.tonight {
+  margin-top: 2px;
+  color: var(--ink);
+  font-weight: 600;
 }
 
 /* Fresh start and paused habits: buttons sit under the habit name */
