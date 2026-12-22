@@ -353,6 +353,36 @@ function skinRest(dIso) {
   return null;
 }
 
+// Waxing or laser on that day: a hint to skip the evening active (never changes the plan).
+function treatmentOn(dIso) {
+  const src = (data.de || data).glow.termine;
+  for (let i = 0; i < src.length; i++) {
+    if (!/wax|laser|ipl/i.test(src[i].was)) continue;
+    const m = /(\d{1,2})\.(\d{1,2})\.(\d{4})?/.exec(src[i].next || "");
+    if (m && `${m[3] || dIso.slice(0, 4)}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` === dIso) return data.glow.termine[i].was;
+  }
+  return null;
+}
+
+// Evening of a day after the skin rule: irritated skin rests the active.
+function nightFor(h, d) {
+  const u = data.ui.today;
+  const night = eveningSummary(h, d);
+  const rest = skinRest(iso(d));
+  if (rest) Object.assign(night, { label: u.skinIrritatedLabel, caution: rest === "today" ? u.skinIrritated : u.skinRestUntil, isRest: true });
+  return night;
+}
+
+// A day with own entries after four or more silent days starts the history anew.
+function restartDay(tIso) {
+  const own = store.get("glow:checks", {});
+  const days = Object.keys(own).filter((k) => k <= tIso && Object.values(own[k]).some(Boolean)).sort();
+  for (let i = days.length - 1; i > 0; i--) {
+    if (Math.round((fromIso(days[i]) - fromIso(days[i - 1])) / 864e5) > 4) return days[i];
+  }
+  return null;
+}
+
 function eveningSummary(h, d) {
   const dIso = iso(d);
   const wd = WD[d.getDay()];
@@ -812,12 +842,12 @@ function renderToday() {
     d.toLocaleDateString(LOC(), { weekday: "long", day: "numeric", month: "long" }) + (dateNote ? ", " + dateNote : "");
 
   // Active routine card
-  const night = eveningSummary(h, d);
   // "Haut heute" steers the evening: irritated skin pauses the active, blemishes get a reminder.
+  const night = nightFor(h, d);
   const skinToday = isFuture ? null : getSkin(selectedIso);
-  const rest = skinRest(selectedIso);
-  if (rest) Object.assign(night, { label: u.skinIrritatedLabel, caution: rest === "today" ? u.skinIrritated : u.skinRestUntil, isRest: true });
-  else if (skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
+  const treated = treatmentOn(selectedIso);
+  if (treated && !night.isRest) night.caution = [u.afterTreatment.replace("{x}", treated), night.caution].filter(Boolean).join(". ");
+  if (!skinRest(selectedIso) && skinToday === "unrein") night.caution = [u.skinBlemish, night.caution].filter(Boolean).join(". ");
 
   const header = el(
     "header",
@@ -1281,19 +1311,33 @@ function renderPlan() {
       el("div", { class: "section-head" }, el("h2", {}, u.shelfTitle)),
       el(
         "div",
-        { class: "card-pad" },
-        el(
-          "ul",
-          { class: "kv-list" },
-          g.produkte.map((grp) =>
+        { class: "card-pad shelf" },
+        g.produkte.map((grp) => {
+          // "Name (note)" becomes a name with a quiet second line; retired products go last.
+          const items = grp.eintraege.map((e) => {
+            const m = /^(.*?)\s*\((.*)\)$/.exec(e);
+            const note = m ? m[2].replace(/^→\s*/, "") : "";
+            return { name: m ? m[1] : e, note, retired: /aussortiert|retired/i.test(note) };
+          });
+          items.sort((a, b) => a.retired - b.retired);
+          return el(
+            "div",
+            { class: "shelf-group" },
+            el("h3", { class: "shelf-title" }, grp.gruppe),
             el(
-              "li",
-              { class: "kv-item" },
-              el("span", { class: "kv-label" }, grp.gruppe),
-              el("span", { class: "kv-value" }, grp.eintraege.join(", "))
+              "ul",
+              { class: "shelf-list" },
+              items.map((it) =>
+                el(
+                  "li",
+                  { class: "shelf-item" + (it.retired ? " is-retired" : "") },
+                  el("span", { class: "shelf-name" }, it.name),
+                  it.note ? el("span", { class: "shelf-note" }, it.note) : null
+                )
+              )
             )
-          )
-        )
+          );
+        })
       )
     );
     nodes.push(shelfSection);
@@ -1762,12 +1806,14 @@ function renderHistory() {
   const ownChecks = store.get("glow:checks", {});
   const allSkin = store.get("glow:skin", {});
 
+  // After a break the history counts from the restart; earlier days stay visible but faded.
+  const restart = [restartDay(tIso)].find((r) => r && r > iso(last14[0])) || null;
   let weekHits = 0;
   let weekTargets = 0;
   let loggedDays = 0;
   for (const d of weekDays) {
     const k = iso(d);
-    if (k > tIso) continue;
+    if (k > tIso || (restart && k < restart)) continue;
     const rec = checksAll[k] || {};
     // Only own entries count as logged; pre-filled values do not.
     if (Object.values(ownChecks[k] || {}).some(Boolean) || allSkin[k]) loggedDays++;
@@ -1783,7 +1829,7 @@ function renderHistory() {
     weekTargets += c.pro_woche;
     weekHits += Math.min(c.pro_woche, weekCount(c, todayDate, checksAll));
   }
-  const elapsedDays = Math.min(7, ((todayDate.getDay() + 6) % 7) + 1);
+  const elapsedDays = weekDays.filter((d) => iso(d) <= tIso && !(restart && iso(d) < restart)).length;
 
   const header = el(
     "header",
@@ -1823,13 +1869,15 @@ function renderHistory() {
           const k = iso(d);
           const scheduled = c.pro_woche || scheduledOn(c, d);
           const done = !!checksAll[k]?.[c.id];
-          if (scheduledOn(c, d)) {
+          const before = !!restart && k < restart;
+          if (scheduledOn(c, d) && !before) {
             targets++;
             if (done) hits++;
           }
           const cls = [
             "m-cell",
             done ? "is-done" : scheduled ? "" : "is-off",
+            before ? "is-before" : "",
             k === tIso ? "is-today" : "",
           ]
             .filter(Boolean)
@@ -1838,8 +1886,9 @@ function renderHistory() {
         });
         if (c.pro_woche) {
           // Two weeks shown: target is twice the weekly goal.
-          targets = 2 * c.pro_woche;
-          hits = Math.min(targets, last14.filter((d) => checksAll[iso(d)]?.[c.id]).length);
+          const counted = last14.filter((d) => !(restart && iso(d) < restart));
+          targets = Math.ceil(counted.length / 7) * c.pro_woche;
+          hits = Math.min(targets, counted.filter((d) => checksAll[iso(d)]?.[c.id]).length);
         }
         return el(
           "div",
@@ -1848,39 +1897,36 @@ function renderHistory() {
           el("div", { class: "matrix-cells" }, cells)
         );
       }),
-      el(
-        "div",
-        { class: "matrix-item", style: "margin-top:4px" },
-        el(
-          "div",
-          { class: "matrix-head" },
-          el("span", { class: "small" }, u.skinRowLabel),
-          el(
-            "span",
-            { class: "tiny skin-legend" },
-            data.ui.today.skinOptions.map((o) =>
-              el("span", { class: { ruhig: "tone-ok", unrein: "tone-warn", trocken: "muted" }[o.id] || "", style: o.id === "gereizt" ? "color:var(--accent);font-weight:600" : "" }, o.label)
-            )
-          )
-        ),
-        el(
-          "div",
-          { class: "matrix-cells" },
-          last14.map((d) => {
-            const k = iso(d);
-            const v = allSkin[k];
-            const cls = [
-              "m-cell",
-              v ? `is-${v}` : "",
-              k === tIso ? "is-today" : "",
-            ]
-              .filter(Boolean)
-              .join(" ");
-            return el("div", { class: cls });
-          })
-        )
-      )
+      restart
+        ? el("p", { class: "small muted" }, u.restartNote.replace("{d}", fromIso(restart).toLocaleDateString(LOC(), { day: "2-digit", month: "2-digit" })))
+        : null
     )
+  );
+
+  // Active of each evening above the skin of the next day, so a trigger becomes visible.
+  const skinWord = (v) => data.ui.today.skinOptions.find((o) => o.id === v)?.label || v;
+  const pairs = last14
+    .filter((d) => allSkin[iso(shift(d, 1))])
+    .reverse()
+    .map((d) => {
+      const next = allSkin[iso(shift(d, 1))];
+      return el(
+        "li",
+        { class: "pair-item" },
+        el("span", { class: "pair-day" }, d.toLocaleDateString(LOC(), { weekday: "short", day: "2-digit", month: "2-digit" })),
+        el(
+          "span",
+          { class: "pair-text" },
+          el("span", { class: "pair-active" }, nightFor(h, d).label + (checksAll[iso(d)]?.abend ? "" : ", " + u.notTicked)),
+          el("span", { class: "pair-skin" + (next === "gereizt" ? " is-strong" : "") }, u.skinNext.replace("{x}", skinWord(next)))
+        )
+      );
+    });
+  const pairCard = el(
+    "section",
+    { class: "section-stack" },
+    el("div", { class: "section-head" }, el("h2", {}, u.pairTitle)),
+    el("div", { class: "card-pad" }, pairs.length ? el("ul", { class: "pair-list" }, pairs) : el("p", { class: "small muted" }, u.pairEmpty))
   );
 
   const fileInput = el("input", {
@@ -2018,7 +2064,7 @@ function renderHistory() {
       )
     : null;
 
-  view.replaceChildren(header, kpis, matrixCard, ...[badgeCard].filter(Boolean), exportCard, themeCard, footer);
+  view.replaceChildren(header, kpis, matrixCard, pairCard, ...[badgeCard].filter(Boolean), exportCard, themeCard, footer);
 }
 
 // ---------- Routing & startup ----------
