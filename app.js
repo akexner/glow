@@ -22,7 +22,6 @@ const T0 = {
 }[lang];
 let selectedIso = null;
 let periodMode = null; // "am" | "pm"
-let minimalMode = false;
 let planTab = "routine";
 let healthTab = "protocol";
 let toastTimer = null;
@@ -942,6 +941,9 @@ function renderToday() {
     }
   );
 
+  // The minimal version is chosen per day and per routine (morning or evening), never for both.
+  const minimalAll = store.get("glow:minimal", {});
+  const minimalMode = !!minimalAll[selectedIso]?.[periodMode];
   let steps = periodMode === "am"
     ? (minimalMode ? h.minimal_am : h.morgens_steps)
     : (minimalMode ? h.minimal_pm : h.abend_steps);
@@ -977,7 +979,13 @@ function renderToday() {
           class: `toggle-btn${minimalMode ? " on" : ""}`,
           "aria-pressed": minimalMode ? "true" : "false",
           onclick: () => {
-            minimalMode = !minimalMode;
+            store.set("glow:minimal", { ...minimalAll, [selectedIso]: { ...minimalAll[selectedIso], [periodMode]: !minimalMode } });
+            // The routine counts as done when the steps of the chosen version are ticked.
+            const st = getStepState(selectedIso, periodMode);
+            const list = (periodMode === "am" ? (minimalMode ? h.morgens_steps : h.minimal_am) : minimalMode ? h.abend_steps : h.minimal_pm).filter(
+              (x) => !(x.slot === "active" && night.isRest)
+            );
+            if (Object.values(st).some(Boolean)) setCheck(selectedIso, habitKey, list.every((x) => x.optional || !!st[x.id]));
             renderToday();
           },
         },
@@ -1695,6 +1703,7 @@ function downloadBackup() {
     jokers: store.get("glow:jokers", []),
     spent: store.get("glow:spent", []),
     paused: pausedMap(),
+    minimal: store.get("glow:minimal", {}),
     reward: rewardMode(),
     theme: getTheme(),
   };
@@ -1945,6 +1954,7 @@ function renderHistory() {
         if (parsed.jokers) store.set("glow:jokers", parsed.jokers);
         if (parsed.spent) store.set("glow:spent", parsed.spent);
         if (parsed.paused) store.set("glow:paused", parsed.paused);
+        if (parsed.minimal) store.set("glow:minimal", parsed.minimal);
         if (parsed.reward) store.set("glow:reward", parsed.reward);
         if (parsed.theme) applyTheme(parsed.theme);
         toast(u.imported);
